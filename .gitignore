@@ -1,0 +1,6 @@
+/target
+/tools
+/rustypipe_cache.json
+/rustypipe_reports
+*m4a
+*mp3

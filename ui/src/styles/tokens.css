@@ -1,0 +1,181 @@
+/*
+ * Design tokens. Two themes share one set of names; components only use var(--*).
+ * Motion rule: animate transform and opacity only. backdrop-filter is reserved for the player card.
+ */
+:root {
+  --font-sans: 'Inter Tight Variable', 'Inter Tight', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-pixel: 'Silkscreen', ui-monospace, 'Cascadia Mono', monospace;
+
+  --tracking-tight: -0.045em;
+  --tracking-display: -0.06em;
+  --tracking-caps: 0.08em;
+
+  --radius-xs: 6px;
+  --radius-s: 10px;
+  --radius-m: 16px;
+  --radius-l: 24px;
+  --radius-xl: 32px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.55, 0, 0.75, 0.25);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-1: 120ms;
+  --dur-2: 220ms;
+  --dur-3: 420ms;
+  --dur-4: 760ms;
+
+  --led: #ff5b2e;
+  --focus-width: 2px;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #1c1d1f;
+  --bg-glow-1: rgba(255, 255, 255, 0.09);
+  --bg-glow-2: rgba(140, 146, 160, 0.1);
+  --bg-vignette: rgba(0, 0, 0, 0.55);
+  --fg: #f3f3f1;
+  --fg-muted: rgba(243, 243, 241, 0.62);
+  --fg-faint: rgba(243, 243, 241, 0.36);
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.22);
+  --surface: rgba(255, 255, 255, 0.04);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --skeleton: rgba(255, 255, 255, 0.08);
+
+  --panel: #0a0a0b;
+  --panel-fg: #f4f4f2;
+  --panel-muted: rgba(244, 244, 242, 0.5);
+  --panel-on: #f4f4f2;
+  --panel-on-fg: #0a0a0b;
+
+  --pill-fg: var(--fg);
+  --pill-line: var(--line-strong);
+  --pill-solid-bg: #f3f3f1;
+  --pill-solid-fg: #111;
+
+  --bar-from: #f3f3f1;
+  --bar-to: rgba(243, 243, 241, 0);
+  --bar-fg: #0d0d0d;
+
+  --glass-bg: rgba(72, 74, 78, 0.38);
+  --glass-line: rgba(255, 255, 255, 0.16);
+  --glass-highlight: rgba(255, 255, 255, 0.1);
+  --glass-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.6);
+  --glass-blur: 26px;
+
+  --danger: #ff8a7a;
+  --danger-bg: rgba(255, 110, 90, 0.1);
+  --focus: #a9c8ff;
+
+  /* Lyrics */
+  --ambient-scrim: linear-gradient(180deg, rgba(14, 14, 16, 0.42), rgba(14, 14, 16, 0.58)),
+    radial-gradient(90% 80% at 30% 50%, transparent, rgba(10, 10, 12, 0.35));
+  --lyric-active: #ffffff;
+  --lyric-sung: rgba(255, 255, 255, 0.55);
+  --lyric-dim: rgba(255, 255, 255, 0.32);
+
+  /* Turntable */
+  --tt-plinth-top: #232325;
+  --tt-plinth-bottom: #111112;
+  --tt-plinth-edge: rgba(255, 255, 255, 0.09);
+  --tt-shadow: rgba(0, 0, 0, 0.55);
+  --tt-platter: #3a3b3d;
+  --tt-platter-hi: #6b6c6f;
+  --tt-strobe: #d8d8d5;
+  --tt-record: #c8c9cb;
+  --tt-record-edge: #e9e9e8;
+  --tt-groove: rgba(30, 30, 32, 0.12);
+  --tt-groove-band: rgba(255, 255, 255, 0.55);
+  --tt-deadwax: #b4b5b8;
+  --tt-etch: rgba(20, 20, 22, 0.55);
+  --tt-sheen: rgba(255, 255, 255, 0.55);
+  --tt-sheen-dark: rgba(0, 0, 0, 0.16);
+  --tt-label: #ececea;
+  --tt-label-fg: #161616;
+  --tt-metal: #dcdcda;
+  --tt-metal-mid: #a6a7a9;
+  --tt-metal-dark: #5d5e61;
+  --tt-control: #2c2c2f;
+  --tt-print: rgba(255, 255, 255, 0.55);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f3f2ee;
+  --bg-glow-1: rgba(255, 255, 255, 0.9);
+  --bg-glow-2: rgba(220, 216, 206, 0.45);
+  --bg-vignette: rgba(120, 116, 104, 0.12);
+  --fg: #0c0c0c;
+  --fg-muted: rgba(12, 12, 12, 0.56);
+  --fg-faint: rgba(12, 12, 12, 0.34);
+  --line: rgba(0, 0, 0, 0.1);
+  --line-strong: rgba(0, 0, 0, 0.55);
+  --surface: rgba(0, 0, 0, 0.03);
+  --surface-hover: rgba(0, 0, 0, 0.06);
+  --skeleton: rgba(0, 0, 0, 0.07);
+
+  --panel: #0b0b0b;
+  --panel-fg: #f4f4f2;
+  --panel-muted: rgba(244, 244, 242, 0.5);
+  --panel-on: #f4f4f2;
+  --panel-on-fg: #0b0b0b;
+
+  --pill-fg: var(--fg);
+  --pill-line: rgba(0, 0, 0, 0.7);
+  --pill-solid-bg: #0b0b0b;
+  --pill-solid-fg: #f4f4f2;
+
+  --bar-from: #0b0b0b;
+  --bar-to: rgba(11, 11, 11, 0);
+  --bar-fg: #f4f4f2;
+
+  --glass-bg: rgba(255, 255, 255, 0.46);
+  --glass-line: rgba(255, 255, 255, 0.75);
+  --glass-highlight: rgba(255, 255, 255, 0.6);
+  --glass-shadow: 0 30px 60px -24px rgba(60, 50, 30, 0.35);
+  --glass-blur: 22px;
+
+  --danger: #b4321f;
+  --danger-bg: rgba(200, 60, 30, 0.08);
+  --focus: #1f5fd6;
+
+  --ambient-scrim: linear-gradient(180deg, rgba(243, 242, 238, 0.55), rgba(243, 242, 238, 0.7));
+  --lyric-active: #0b0b0b;
+  --lyric-sung: rgba(11, 11, 11, 0.5);
+  --lyric-dim: rgba(11, 11, 11, 0.28);
+
+  --tt-plinth-top: #2a2a2a;
+  --tt-plinth-bottom: #151515;
+  --tt-plinth-edge: rgba(255, 255, 255, 0.12);
+  --tt-shadow: rgba(40, 30, 10, 0.35);
+  --tt-platter: #4a4a4b;
+  --tt-platter-hi: #8b8b8c;
+  --tt-strobe: #e6e6e3;
+  --tt-record: #111112;
+  --tt-record-edge: #2a2a2b;
+  --tt-groove: rgba(255, 255, 255, 0.06);
+  --tt-groove-band: rgba(255, 255, 255, 0.2);
+  --tt-deadwax: #1d1d1e;
+  --tt-etch: rgba(255, 255, 255, 0.45);
+  --tt-sheen: rgba(255, 255, 255, 0.22);
+  --tt-sheen-dark: rgba(0, 0, 0, 0.3);
+  --tt-label: #f2f1ec;
+  --tt-label-fg: #121212;
+  --tt-metal: #e4e4e2;
+  --tt-metal-mid: #ababac;
+  --tt-metal-dark: #5a5a5c;
+  --tt-control: #333335;
+  --tt-print: rgba(255, 255, 255, 0.6);
+}
