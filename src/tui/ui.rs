@@ -34,7 +34,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .split(area);
 
     render_header(f, app, chunks[0]);
-    render_main(f, app, chunks[1]);
+    if app.visual { super::visual::draw(f, app, chunks[1]); } else { render_main(f, app, chunks[1]); }
     render_now_playing(f, app, chunks[2]);
     render_bottom_bar(f, app, chunks[3]);
 
@@ -535,7 +535,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
         theme::selected_row()
     } else {
         Style::default()
-            .fg(theme::ACCENT)
+            .fg(theme::accent().fg.unwrap_or(Color::Cyan))
             .add_modifier(Modifier::BOLD)
     });
     f.render_stateful_widget(sb_list, sb_inner, &mut sb_state);
@@ -1069,7 +1069,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 27.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 28.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1082,6 +1082,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 Line::from(Span::styled("Global", theme::accent().add_modifier(Modifier::BOLD))),
                 help_row("1–5 / Tab", "Switch / cycle tabs"),
                 help_row("Space", "Play / Pause"),
+                help_row("T / v", "Cycle theme / artwork and spectrum"),
                 help_row("< / >", "Previous / Next track"),
                 help_row(", / .", "Seek -5s / +5s"),
                 help_row("- / + (=)", "Volume -5% / +5%"),

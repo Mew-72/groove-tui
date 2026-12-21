@@ -1,5 +1,6 @@
 //! Core TUI state, event definitions, backend actions, and the dirty-flag event loop.
 
+mod visual;
 pub mod input;
 pub mod text_input;
 pub mod theme;
@@ -135,6 +136,7 @@ pub enum Modal {
 
 /// All events delivered to the UI loop.
 pub enum AppEvent {
+    Art(String, image::RgbImage),
     State(PlayerStateEvent),
     Position(PositionEvent),
     Error(PlayerErrorEvent),
@@ -185,6 +187,8 @@ pub struct App {
     pub upcoming: Vec<Track>,
     pub history: Vec<Track>,
     pub repeat: RepeatMode,
+    pub visual: bool,
+    pub art: Option<image::RgbImage>,
     pub shuffle: bool,
     pub volume: f32,
     pub level: f32,
@@ -268,6 +272,8 @@ impl App {
             upcoming: snap.upcoming,
             history: snap.history,
             repeat: snap.repeat,
+            visual: false,
+            art: None,
             shuffle,
             volume: default_volume,
             level: 0.0,
@@ -841,6 +847,12 @@ impl App {
 
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::Art(url, img) => {
+                if self.current_track.as_ref().and_then(|t| t.cover_url.as_ref()) == Some(&url) {
+                    self.art = Some(img);
+                    self.dirty = true;
+                }
+            }
             AppEvent::State(ev) => {
                 let prev_id = self.current_track.as_ref().map(|t| t.id.clone());
                 let next_id = ev.track.as_ref().map(|t| t.id.clone());
@@ -848,6 +860,7 @@ impl App {
                 self.status_message = ev.message;
                 self.current_track = ev.track;
                 if prev_id != next_id {
+                    self.load_art();
                     self.lyrics_requested_for = None;
                     self.lyrics_scroll = 0;
                     if self.current_track.is_none() {

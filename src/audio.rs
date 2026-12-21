@@ -167,6 +167,20 @@ impl AudioEngine {
             .target_gain
             .store(if paused { 0 } else { 10_000 }, Ordering::Relaxed);
     }
+    pub fn spectrum(&self) -> [f32; 12] {
+        let mut samples = [0.0; 2048];
+        let count = {
+            let ring = self.shared.ring.lock().unwrap();
+            let count = samples.len().min(ring.len / 2);
+            for (n, sample) in samples[..count].iter_mut().enumerate() {
+                let i = (ring.head + 2*n) % ring.capacity();
+                *sample = (ring.buf[i] + ring.buf[i+1]) * 0.5;
+            }
+            count
+        };
+        crate::spectrum::bands(&samples[..count], self.output_rate())
+    }
+
     pub fn level(&self) -> f32 {
         self.shared.level.load(Ordering::Relaxed) as f32 / 10_000.0
     }

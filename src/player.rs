@@ -718,6 +718,10 @@ impl PlayerEngine {
         self.audio.set_volume(volume);
     }
 
+    pub fn spectrum(&self) -> [f32; 12] {
+        self.audio.spectrum()
+    }
+
     pub fn level(&self) -> f32 {
         self.audio.level()
     }

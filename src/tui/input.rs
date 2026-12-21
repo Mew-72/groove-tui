@@ -69,6 +69,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.visual && matches!(key.code, KeyCode::Esc | KeyCode::Char('v')) {
+        app.visual = false;
+        app.dirty = true;
+        return;
+    }
+
     // Search text input captures typing until blurred.
     if app.tab == Tab::Search && app.search_focused {
         handle_search_input_key(app, key);
@@ -76,8 +82,23 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.visual && !matches!(key.code, KeyCode::Char('T' | ' ' | '>' | '<' | '-' | '+' | '=' | ',' | '.' | 'q' | '?')) {
+        app.visual = false;
+        app.dirty = true;
+    }
     // Normal mode global bindings.
     match key.code {
+        KeyCode::Char('T') => {
+            let name = super::theme::cycle();
+            app.set_toast(format!("Theme · {name}"), false);
+            return;
+        }
+        KeyCode::Char('v') => {
+            app.visual = true;
+            app.load_art();
+            app.dirty = true;
+            return;
+        }
         KeyCode::Char('q') => {
             app.should_quit = true;
             return;
