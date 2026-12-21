@@ -1,0 +1,216 @@
+/*
+ * Poster utilities shared by Home, Now Playing and the splash.
+ * Colours come from the current cover via lib/stores/palette.svelte.ts (`artPalette.style`),
+ * which sets --art-paper / --art-ink / --art-accent / --art-accent2 / --art-glow.
+ * The fallbacks below are the house palette (deep purple on cream / on night).
+ */
+:root {
+  --art-paper: #ede5db;
+  --art-ink: #1e152c;
+  --art-accent: #3b1f6e;
+  --art-accent2: #c4a0e8;
+  --art-glow: rgba(90, 29, 200, 0.4);
+  --poster-hair: 1px;
+  --poster-fade: 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-theme='dark'] {
+  --art-paper: #14101e;
+  --art-ink: #e4dcd6;
+  --art-accent: #7444ca;
+  --art-accent2: #c4a0e8;
+  --art-glow: rgba(90, 29, 200, 0.55);
+}
+
+/* Paper ground that fades with the song. */
+.paper {
+  background-color: var(--art-paper);
+  color: var(--art-ink);
+  transition:
+    background-color var(--poster-fade),
+    color var(--poster-fade),
+    border-color var(--poster-fade);
+}
+
+/* Tiny tracked caps: catalogue numbers, credits, side notes. */
+.poster-label {
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: currentColor;
+  opacity: 0.72;
+}
+.poster-label--pixel {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.06em;
+}
+
+/* Hairline rule; vertical with .poster-rule--v. */
+.poster-rule {
+  display: block;
+  border: 0;
+  margin: 0;
+  height: var(--poster-hair);
+  width: 100%;
+  background: currentColor;
+  opacity: 0.28;
+  transition: background-color var(--poster-fade);
+}
+.poster-rule--v {
+  height: 100%;
+  width: var(--poster-hair);
+}
+
+/* Flat colour disc (Gentle Breeze). Set size with --disc-size, colour with --disc-color. */
+.poster-disc {
+  display: block;
+  width: var(--disc-size, 120px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--disc-color, var(--art-accent));
+  transition: background-color var(--poster-fade);
+}
+
+/* Thin ellipse ring (WHITE). Size via width/height or --ring-size; tilt via --ring-tilt. */
+.poster-ring {
+  display: block;
+  width: var(--ring-size, 240px);
+  aspect-ratio: var(--ring-aspect, 2.4);
+  border-radius: 50%;
+  border: var(--poster-hair) solid currentColor;
+  opacity: 0.4;
+  transform: rotate(var(--ring-tilt, -8deg));
+  pointer-events: none;
+  transition: border-color var(--poster-fade);
+}
+
+/* Static paper grain. An SVG turbulence tile, blended; never animated. */
+.grain {
+  position: relative;
+  isolation: isolate;
+}
+.grain::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.07;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  background-size: 160px 160px;
+}
+[data-theme='dark'] .grain::after {
+  mix-blend-mode: screen;
+  opacity: 0.05;
+  filter: invert(1);
+}
+
+/* Parallax layers (lib/parallax.ts writes their transform). */
+[data-depth] {
+  will-change: transform;
+}
+[data-motion='reduced'] [data-depth] {
+  will-change: auto;
+  transform: none !important;
+}
+
+/* ===================================================================================
+ * POSTER POPOVER (shared). Menus and popovers on the paper look: RowMenu, MoreMenu and
+ * any other small menu can adopt these by adding `.poster-menu` to the surface and
+ * `.poster-menu-item` to each item. Tune per menu with the --pop-* vars.
+ *   <div class="poster-menu" role="menu">
+ *     <p class="poster-menu-label">Track</p>
+ *     <button class="poster-menu-item" role="menuitem">Play next <span class="poster-menu-hint">Shift+N</span></button>
+ *     <hr class="poster-menu-rule" />
+ *     <button class="poster-menu-item poster-menu-item--danger" role="menuitem">Remove</button>
+ *   </div>
+ * =================================================================================== */
+/*
+ * The --pop-* vars are resolved ON the surface (not on :root), so they follow the live
+ * artPalette set on .app. Recolour with --pop-bg-set / --pop-fg-set on the surface or any
+ * ancestor; override the other --pop-* with a more specific selector on the surface.
+ */
+.poster-menu {
+  --pop-bg: var(--pop-bg-set, var(--art-paper));
+  --pop-fg: var(--pop-fg-set, var(--art-ink));
+  --pop-muted: color-mix(in oklab, var(--pop-fg) 64%, transparent);
+  --pop-line: color-mix(in oklab, var(--pop-fg) 14%, transparent);
+  --pop-line-strong: color-mix(in oklab, var(--pop-fg) 34%, transparent);
+  --pop-hover: color-mix(in oklab, var(--pop-fg) 7%, transparent);
+  --pop-radius: 0;
+  --pop-pad: 6px;
+  --pop-item-h: 34px;
+  --pop-shadow: 0 30px 60px -30px rgba(0, 0, 0, 0.45);
+  --pop-min-w: 200px;
+}
+.poster-menu {
+  min-width: var(--pop-min-w);
+  padding: var(--pop-pad);
+  border: var(--poster-hair) solid var(--pop-line-strong);
+  border-radius: var(--pop-radius);
+  background: var(--pop-bg);
+  color: var(--pop-fg);
+  box-shadow: var(--pop-shadow);
+}
+.poster-menu-label {
+  margin: 4px 8px 4px;
+  padding-bottom: 5px;
+  border-bottom: var(--poster-hair) solid var(--pop-line-strong);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--pop-muted);
+}
+.poster-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--pop-item-h);
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.poster-menu-item + .poster-menu-item {
+  border-top: var(--poster-hair) solid var(--pop-line);
+}
+.poster-menu-item:hover:not(:disabled),
+.poster-menu-item[data-active],
+.poster-menu-item:focus-visible {
+  background: var(--pop-hover);
+}
+.poster-menu-item:focus-visible {
+  outline-offset: -2px;
+}
+.poster-menu-item:disabled,
+.poster-menu-item[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
+}
+.poster-menu-item--danger {
+  color: var(--danger);
+}
+.poster-menu-hint {
+  margin-left: auto;
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pop-muted);
+}
+.poster-menu-rule {
+  height: var(--poster-hair);
+  margin: var(--pop-pad) 0;
+  border: 0;
+  background: var(--pop-line-strong);
+}

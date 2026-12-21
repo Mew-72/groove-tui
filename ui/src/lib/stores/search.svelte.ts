@@ -1,4 +1,5 @@
 import { getBackend, toIpcError, type IpcError, type Track } from '../ipc';
+import { expandLabel as labelFor, sliceSections } from '../search-view';
 
 export type SearchStatus = 'idle' | 'loading' | 'done' | 'error';
 
@@ -23,6 +24,19 @@ class SearchStore {
   hasMore = $derived(
     (this.showSongs && this.songs.length > COLLAPSED_ROWS) || (this.showVideos && this.videos.length > COLLAPSED_ROWS),
   );
+  /** Rows each section shows right now, and how many the collapsed view hides. */
+  view = $derived(
+    sliceSections({
+      songs: this.songs,
+      videos: this.videos,
+      showSongs: this.showSongs,
+      showVideos: this.showVideos,
+      expanded: this.expanded,
+      collapsed: COLLAPSED_ROWS,
+    }),
+  );
+  /** Label for the expand/collapse pill. */
+  expandLabel = $derived(labelFor(this.expanded, this.view.hidden));
 
   async run(query: string = this.query): Promise<void> {
     const q = query.trim();

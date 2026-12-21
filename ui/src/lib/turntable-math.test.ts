@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   angleForProgress,
   angleForRadius,
+  PLATTER_DEG_PER_SEC,
+  PLATTER_RPM,
   PlatterMotor,
   RPM_33_DEG_PER_SEC,
   SPIN_DOWN_MS,
@@ -16,36 +18,41 @@ import {
 import { TONEARM_GEOMETRY } from './turntable-geometry';
 
 describe('PlatterMotor', () => {
-  it('runs at 33 1/3 rpm = 200 deg/s', () => {
+  it('exposes 33 1/3 rpm as a reference constant (200 deg/s)', () => {
     expect(RPM_33_DEG_PER_SEC).toBeCloseTo(200, 10);
+  });
+
+  it('runs the platter at 12 rpm = 72 deg/s (one turn every 5 s)', () => {
+    expect(PLATTER_RPM).toBe(12);
+    expect(PLATTER_DEG_PER_SEC).toBeCloseTo(72, 10);
     const m = new PlatterMotor(0);
-    m.setSpeedImmediately(RPM_33_DEG_PER_SEC, 0);
-    expect(m.angle(1000)).toBeCloseTo(200, 6);
-    expect(m.angle(1800)).toBeCloseTo(360, 6); // one revolution every 1.8 s
+    m.setSpeedImmediately(PLATTER_DEG_PER_SEC, 0);
+    expect(m.angle(1000)).toBeCloseTo(72, 6);
+    expect(m.angle(5000)).toBeCloseTo(360, 6); // one revolution every 5 s
   });
 
   it('spins up over 1.2 s with an eased start', () => {
     const m = new PlatterMotor(0);
     m.setRunning(true, 0);
     expect(m.speed(0)).toBe(0);
-    expect(m.speed(SPIN_UP_MS / 4)).toBeLessThan(RPM_33_DEG_PER_SEC / 4); // slow start
-    expect(m.speed(SPIN_UP_MS / 2)).toBeCloseTo(100, 6);
-    expect(m.speed(SPIN_UP_MS)).toBeCloseTo(200, 6);
+    expect(m.speed(SPIN_UP_MS / 4)).toBeLessThan(PLATTER_DEG_PER_SEC / 4); // slow start
+    expect(m.speed(SPIN_UP_MS / 2)).toBeCloseTo(36, 6);
+    expect(m.speed(SPIN_UP_MS)).toBeCloseTo(72, 6);
     // Integral of smoothstep over the ramp = half the distance at full speed.
-    expect(m.angle(SPIN_UP_MS)).toBeCloseTo(200 * 1.2 * 0.5, 6);
-    expect(m.angle(SPIN_UP_MS + 1000)).toBeCloseTo(120 + 200, 6);
+    expect(m.angle(SPIN_UP_MS)).toBeCloseTo(72 * 1.2 * 0.5, 6);
+    expect(m.angle(SPIN_UP_MS + 1000)).toBeCloseTo(43.2 + 72, 6);
   });
 
   it('coasts down over 2 s with an ease-out', () => {
     const m = new PlatterMotor(0);
-    m.setSpeedImmediately(RPM_33_DEG_PER_SEC, 0);
+    m.setSpeedImmediately(PLATTER_DEG_PER_SEC, 0);
     m.setRunning(false, 0);
-    expect(m.speed(SPIN_DOWN_MS / 2)).toBeCloseTo(50, 6); // 1 - (1 - 0.5)^2 = 0.75 of speed lost
+    expect(m.speed(SPIN_DOWN_MS / 2)).toBeCloseTo(18, 6); // 1 - (1 - 0.5)^2 = 0.75 of speed lost
     expect(m.speed(SPIN_DOWN_MS)).toBe(0);
     expect(m.isMoving(SPIN_DOWN_MS)).toBe(false);
-    // Coast distance = 2 s * 200 deg/s * (1 - 2/3).
-    expect(m.angle(SPIN_DOWN_MS)).toBeCloseTo((2 * 200) / 3, 6);
-    expect(m.angle(SPIN_DOWN_MS + 5000)).toBeCloseTo((2 * 200) / 3, 6);
+    // Coast distance = 2 s * 72 deg/s * (1 - 2/3).
+    expect(m.angle(SPIN_DOWN_MS)).toBeCloseTo((2 * 72) / 3, 6);
+    expect(m.angle(SPIN_DOWN_MS + 5000)).toBeCloseTo((2 * 72) / 3, 6);
   });
 
   it('keeps angle and speed continuous when toggled mid-ramp', () => {
@@ -69,23 +76,23 @@ describe('PlatterMotor', () => {
 
   it('scales partial ramps by the speed still to change', () => {
     const m = new PlatterMotor(0);
-    m.setSpeedImmediately(100, 0);
+    m.setSpeedImmediately(36, 0);
     m.setRunning(true, 0);
-    expect(m.speed(SPIN_UP_MS / 2)).toBeCloseTo(200, 6);
+    expect(m.speed(SPIN_UP_MS / 2)).toBeCloseTo(72, 6);
   });
 
   it('wraps the display angle into [0, 360)', () => {
     const m = new PlatterMotor(0, -30);
     expect(m.displayAngle(0)).toBeCloseTo(330, 6);
-    m.setSpeedImmediately(200, 0);
-    expect(m.displayAngle(9000)).toBeCloseTo((1800 - 30) % 360, 6);
+    m.setSpeedImmediately(72, 0);
+    expect(m.displayAngle(22500)).toBeCloseTo((72 * 22.5 - 30) % 360, 6);
   });
 
   it('ignores repeated setRunning calls', () => {
     const m = new PlatterMotor(0);
     m.setRunning(true, 0);
     m.setRunning(true, 600); // must not restart the ramp
-    expect(m.speed(SPIN_UP_MS)).toBeCloseTo(200, 6);
+    expect(m.speed(SPIN_UP_MS)).toBeCloseTo(72, 6);
   });
 });
 

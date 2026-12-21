@@ -1,18 +1,17 @@
 import { lyricsStore } from './stores/lyrics.svelte';
 import { player } from './stores/player.svelte';
-import { ui } from './stores/ui.svelte';
+import { shortcutsHelp } from './stores/shortcuts-help.svelte';
+import { ui, type Page } from './stores/ui.svelte';
+import { SHORTCUTS as SHORTCUT_LIST, keysText } from './shortcut-list';
 
-export const SHORTCUTS: Array<{ keys: string; action: string }> = [
-  { keys: 'Space', action: 'Play / pause' },
-  { keys: '← / →', action: 'Seek 5 s' },
-  { keys: 'Shift + ← / →', action: 'Previous / next track' },
-  { keys: '↑ / ↓', action: 'Volume' },
-  { keys: 'M', action: 'Mute' },
-  { keys: '/', action: 'Search' },
-  { keys: 'T', action: 'Light / dark theme' },
-  { keys: 'L', action: 'Lyrics on / off' },
-  { keys: 'Esc', action: 'Close menus, clear search' },
-];
+/** Flat one-line form, for compact lists (e.g. the Now Playing fold menu). */
+export const SHORTCUTS: Array<{ keys: string; action: string }> = SHORTCUT_LIST.map((s) => ({
+  keys: keysText(s),
+  action: s.action,
+}));
+
+/** Number keys jump straight to a page (the side menu shows the same 01-04). */
+export const PAGE_KEYS: Readonly<Record<string, Page>> = { '1': 'home', '2': 'now', '3': 'library', '4': 'settings' };
 
 const TYPING = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
@@ -31,8 +30,14 @@ export function installShortcuts(focusSearch: () => void): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTyping(e.target)) return;
+    // A modal dialog or an open menu owns the keyboard (its own Esc / arrows / Tab).
+    if (e.target instanceof HTMLElement && e.target.closest('dialog[open], [popover]')) return;
 
     switch (e.key) {
+      case '?':
+        e.preventDefault();
+        shortcutsHelp.toggle();
+        return;
       case ' ':
       case 'Spacebar':
         if (handlesOwnKeys(e.target)) return;
@@ -41,7 +46,7 @@ export function installShortcuts(focusSearch: () => void): () => void {
         return;
       case 'ArrowLeft':
       case 'ArrowRight': {
-        if (e.target instanceof HTMLElement && e.target.closest('[role="slider"]')) return;
+        if (e.target instanceof HTMLElement && e.target.closest('[role="slider"], [role="menu"]')) return;
         e.preventDefault();
         const forward = e.key === 'ArrowRight';
         if (e.shiftKey) {
@@ -54,7 +59,7 @@ export function installShortcuts(focusSearch: () => void): () => void {
       }
       case 'ArrowUp':
       case 'ArrowDown': {
-        if (e.target instanceof HTMLElement && e.target.closest('[role="slider"], [role="listbox"]')) return;
+        if (e.target instanceof HTMLElement && e.target.closest('[role="slider"], [role="listbox"], [role="menu"]')) return;
         e.preventDefault();
         const step = e.key === 'ArrowUp' ? 0.05 : -0.05;
         void player.setVolume(player.volume + step);
@@ -63,12 +68,42 @@ export function installShortcuts(focusSearch: () => void): () => void {
       }
       case 'm':
       case 'M':
-        void player.toggleMute();
-        ui.flash(player.muted ? 'Muted' : `Volume ${Math.round(player.volume * 100)}%`);
+        // M: the side menu. Shift+M: mute.
+        if (e.shiftKey) {
+          void player.toggleMute().then(() =>
+            ui.flash(player.muted ? 'Muted' : `Volume ${Math.round(player.volume * 100)}%`),
+          );
+        } else {
+          e.preventDefault();
+          ui.toggleNav();
+        }
         return;
+      case '1':
+      case '2':
+      case '3':
+      case '4': {
+        const page = PAGE_KEYS[e.key];
+        if (!page) return;
+        e.preventDefault();
+        ui.go(page);
+        return;
+      }
       case 't':
       case 'T':
         ui.toggleTheme();
+        return;
+      case 'r':
+      case 'R':
+        void player.cycleRepeat().then(() => ui.flash(`Repeat ${player.repeat}`));
+        return;
+      case 's':
+      case 'S':
+        if (player.queue.length < 2) {
+          ui.flash('Nothing to shuffle');
+          return;
+        }
+        void player.shuffleQueue();
+        ui.flash('Queue shuffled');
         return;
       case 'l':
       case 'L':
@@ -78,6 +113,10 @@ export function installShortcuts(focusSearch: () => void): () => void {
       case '/':
         e.preventDefault();
         focusSearch();
+        return;
+      case 'Escape':
+        // Menus and dialogs returned above; Esc on the Settings page goes back.
+        if (ui.closeSettings()) e.preventDefault();
         return;
     }
   };

@@ -15,11 +15,25 @@
  * view fed by snapshots (see protocol.ts).
  */
 import { mount, unmount } from 'svelte';
+import { artPalette } from '../stores/palette.svelte';
 import { player } from '../stores/player.svelte';
 import { ui } from '../stores/ui.svelte';
-import { MINI_QUERY, type MiniToMain } from './protocol';
+import { MINI_QUERY, type MiniPalette, type MiniToMain } from './protocol';
 import { createTransport, type Transport } from './transport';
-import { createLocalModel, runCommand, snapshotNow, watchPlayer, type MiniModel } from './model.svelte';
+import {
+  createLocalModel,
+  runCommand,
+  setMiniPaletteSource,
+  snapshotNow,
+  watchPlayer,
+  type MiniModel,
+} from './model.svelte';
+
+/** A plain (cloneable) copy of the live poster palette, read reactively. */
+function currentPalette(): MiniPalette {
+  const p = artPalette.palette;
+  return { paper: p.paper, ink: p.ink, accent: p.accent, accent2: p.accent2, glow: p.glow };
+}
 
 export type MiniKind = 'tauri' | 'pip' | 'popup';
 
@@ -69,6 +83,8 @@ class MiniHost {
   /** Start listening for a mini window (also one that survived a main-window reload). */
   init(): () => void {
     this.transport = createTransport('main');
+    // Snapshots carry the poster colours so the mini window paints on the same paper.
+    setMiniPaletteSource(currentPalette);
     const off = this.transport.onMessage((m) => this.onMessage(m));
     // Tell any mini window that survived a reload to say hello again.
     this.transport.post({ type: 'ready' });
@@ -76,6 +92,7 @@ class MiniHost {
     window.addEventListener('pagehide', onUnload);
     return () => {
       off();
+      setMiniPaletteSource(null);
       window.removeEventListener('pagehide', onUnload);
       this.stopSyncLoop();
       this.transport?.close();

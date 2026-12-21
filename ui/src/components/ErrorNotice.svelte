@@ -22,10 +22,8 @@
 </script>
 
 <div class="notice" class:compact role="alert">
-  <div class="head">
-    <span class="icon"><Icon name="alert" size={18} /></span>
-    <strong>{heading}</strong>
-  </div>
+  <p class="kicker"><span class="icon"><Icon name="alert" size={13} /></span>{context} · Notice</p>
+  <strong class="heading">{heading}</strong>
 
   {#if error.kind === 'bot_check'}
     <ol class="steps">
@@ -63,33 +61,50 @@
 
 <style>
   .notice {
+    --n-ink: var(--art-ink);
+    --n-muted: color-mix(in oklab, var(--art-ink) 66%, transparent);
+    --n-line: color-mix(in oklab, var(--art-ink) 34%, transparent);
     display: grid;
     gap: var(--space-2);
-    padding: var(--space-4);
-    border-radius: var(--radius-m);
-    background: var(--danger-bg);
-    border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+    padding: var(--space-4) var(--space-4) var(--space-4) calc(var(--space-4) + 2px);
+    border-radius: 0;
+    background: color-mix(in oklab, var(--danger) 7%, var(--art-paper));
+    border: 1px solid var(--n-line);
+    box-shadow: inset 3px 0 0 var(--danger);
     font-size: 13.5px;
-    color: var(--fg);
+    color: var(--n-ink);
     animation: rise var(--dur-3) var(--ease-out) both;
   }
   .compact {
-    padding: var(--space-3);
-    font-size: 12.5px;
+    padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + 2px);
+    font-size: var(--text-sm);
   }
-  .head {
+  .kicker {
     display: flex;
     align-items: center;
-    gap: var(--space-2);
-    font-size: 14.5px;
+    gap: 6px;
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .heading {
+    font-family: var(--font-serif);
+    font-weight: 400;
+    font-size: 22px;
+    line-height: 1.1;
+  }
+  .compact .heading {
+    font-size: 18px;
   }
   .icon {
+    display: inline-flex;
     color: var(--danger);
   }
   p,
   ol {
     margin: 0;
-    color: var(--fg-muted);
+    color: var(--n-muted);
   }
   ol {
     padding-left: 1.25em;
@@ -100,25 +115,27 @@
     font-family: 'Cascadia Mono', ui-monospace, monospace;
     font-size: 0.92em;
     padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--surface-hover);
-    color: var(--fg);
+    border-radius: 0;
+    border: 1px solid color-mix(in oklab, var(--art-ink) 18%, transparent);
+    color: var(--n-ink);
   }
   details {
-    color: var(--fg-faint);
-    font-size: 12px;
+    color: var(--n-muted);
+    font-size: var(--text-xs);
   }
   summary {
     cursor: pointer;
     width: max-content;
-    border-radius: 4px;
+    font-size: var(--text-2xs);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
   pre {
     margin: 6px 0 0;
     white-space: pre-wrap;
     word-break: break-word;
     font-family: 'Cascadia Mono', ui-monospace, monospace;
-    font-size: 11.5px;
+    font-size: var(--text-xs);
     max-height: 120px;
     overflow: auto;
   }
@@ -133,22 +150,27 @@
     gap: 6px;
     height: 32px;
     padding: 0 14px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--pill-line);
-    font-size: 13px;
+    border-radius: 0;
+    border: 1px solid var(--n-line);
+    font-size: var(--text-2xs);
     font-weight: 500;
-    transition: transform var(--dur-2) var(--ease-spring);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    transition:
+      background-color var(--dur-1),
+      border-color var(--dur-1);
   }
   .btn.solid {
-    background: var(--pill-solid-bg);
-    color: var(--pill-solid-fg);
-    border-color: transparent;
+    background: var(--n-ink);
+    color: var(--art-paper);
+    border-color: var(--n-ink);
   }
   .btn:hover {
-    transform: translateY(-1px);
+    border-color: var(--n-ink);
+    background: color-mix(in oklab, var(--art-ink) 7%, transparent);
   }
-  .btn:active {
-    transform: scale(0.96);
+  .btn.solid:hover {
+    background: color-mix(in oklab, var(--art-ink) 86%, var(--art-paper));
   }
   @keyframes rise {
     from {

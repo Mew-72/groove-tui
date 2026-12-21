@@ -22,7 +22,9 @@
     TONEARM_GEOMETRY,
     VIEW,
   } from '../../lib/turntable-geometry';
+  import type { Snippet } from 'svelte';
   import RecordDisc from './RecordDisc.svelte';
+  import { SWAP_DX, TUCK_DX, pctX } from './sleeve';
 
   interface Props {
     track: Track | null;
@@ -31,9 +33,36 @@
     armMode: TonearmMode;
     /** Playback progress 0..1; the arm follows it. */
     progress: number;
+    /** Paused with a record on: the label artwork dims and desaturates. */
+    dimmed?: boolean;
+    /** A song is being fetched: the speed LED blinks. */
+    loading?: boolean;
     reducedMotion?: boolean;
+    /**
+     * Idle (arm at rest): the record slides half into the sleeve. Only meaningful with a
+     * `sleeve`; without one the record stays on the platter.
+     */
+    tucked?: boolean;
+    /** The album sleeve, drawn above the record (so the record tucks into it), below the arm. */
+    sleeve?: Snippet;
+    /** Annotations drawn above everything, in the same box. */
+    overlay?: Snippet;
   }
-  let { track, spinning, armMode, progress, reducedMotion = false }: Props = $props();
+  let {
+    track,
+    spinning,
+    armMode,
+    progress,
+    dimmed = false,
+    loading = false,
+    reducedMotion = false,
+    tucked = false,
+    sleeve,
+    overlay,
+  }: Props = $props();
+  const tuck = $derived(tucked && sleeve !== undefined);
+  const tuckPct = pctX(TUCK_DX);
+  const swapPct = pctX(SWAP_DX);
 
   const uid = $props.id();
   const { x: cx, y: cy } = SPINDLE;
@@ -136,6 +165,14 @@
 
   // ---- record swap transitions (transform + opacity only) ----------------------------
   function recordOut(_node: Element) {
+    // With a sleeve: the old record slides back into it and fades once it is mostly inside.
+    if (sleeve)
+      return {
+        duration: reducedMotion ? 0 : 620,
+        easing: cubicIn,
+        css: (t: number, u: number) =>
+          `transform: translateX(${(u * (tuck ? swapPct : tuckPct + swapPct)).toFixed(2)}%); opacity: ${Math.min(1, t * 2.2).toFixed(3)}`,
+      };
     return {
       duration: reducedMotion ? 0 : 560,
       easing: cubicIn,
@@ -144,6 +181,15 @@
     };
   }
   function recordIn(_node: Element) {
+    // With a sleeve: the new record comes out of it (from fully inside to the platter).
+    if (sleeve)
+      return {
+        delay: reducedMotion ? 0 : 320,
+        duration: reducedMotion ? 0 : 900,
+        easing: cubicOut,
+        css: (t: number, u: number) =>
+          `transform: translateX(${(u * (tuck ? swapPct : tuckPct + swapPct)).toFixed(2)}%); opacity: ${Math.min(1, t * 4).toFixed(3)}`,
+      };
     return {
       delay: reducedMotion ? 0 : 280,
       duration: reducedMotion ? 0 : 700,
@@ -156,7 +202,7 @@
   const recordKey = $derived(track?.id ?? '__blank');
 </script>
 
-<div class="tt" class:spinning style:--spindle-origin={spindleOrigin} style:--pivot-origin={pivotOrigin}>
+<div class="tt" class:spinning class:loading class:powered={track !== null} style:--spindle-origin={spindleOrigin} style:--pivot-origin={pivotOrigin}>
   <!-- 1. Base: plinth, controls, arm base -->
   <svg class="layer" viewBox={vb} aria-hidden="true" focusable="false">
     <defs>
@@ -186,14 +232,23 @@
       <rect x="-1.2" y="-10" width="2.4" height="6" rx="1" class="print-fill" />
     </g>
 
-    <!-- speed buttons with LEDs -->
+    <!-- speed selector: 33 is the selected (pressed, lit) speed; 45 is shown released -->
     <g transform="translate(404 18)">
-      <rect width="38" height="16" rx="3" class="ctrl" />
-      <text x="19" y="11.5" class="print" text-anchor="middle">33</text>
-      <circle cx="46" cy="8" r="2.6" class="led-off" />
-      <circle cx="46" cy="8" r="2.6" class="led" />
-      <rect x="56" width="38" height="16" rx="3" class="ctrl" />
-      <text x="75" y="11.5" class="print" text-anchor="middle">45</text>
+      <g class="hint">
+        <title>Speed: 33⅓ RPM (selected)</title>
+        <rect width="38" height="16" rx="3" class="ctrl key on" />
+        <rect x="6" y="12.2" width="26" height="1.6" rx="0.8" class="key-bar" />
+        <text x="19" y="10.5" class="print key-text on" text-anchor="middle">33</text>
+        <circle cx="46" cy="8" r="2.6" class="led-off" />
+        <circle cx="46" cy="8" r="2.6" class="led" />
+      </g>
+      <g class="hint">
+        <title>Speed: 45 RPM (for singles; not used by streamed tracks)</title>
+        <rect x="56" width="38" height="16" rx="3" class="ctrl key" />
+        <text x="75" y="11.5" class="print key-text" text-anchor="middle">45</text>
+        <circle cx="102" cy="8" r="2.6" class="led-off" />
+      </g>
+      <text x="47" y="27" class="print tiny" text-anchor="middle">RPM</text>
     </g>
 
     <!-- strobe light -->
@@ -203,13 +258,20 @@
       <circle r="6.5" class="strobe-on" />
     </g>
 
-    <!-- pitch slider -->
-    <rect x="593" y="296" width="9" height="216" rx="4.5" class="ctrl" />
-    {#each [0, 1, 2, 3, 4, 5, 6, 7, 8] as i (i)}
-      <rect x="607" y={306 + i * 24} width={i === 4 ? 12 : 7} height="1.4" class="print-fill" />
-    {/each}
-    <rect x="583" y="396" width="29" height="16" rx="3" fill="url(#{uid}-metal)" />
-    <rect x="583" y="403.3" width="29" height="1.4" class="ctrl" />
+    <!-- pitch slider (labelled like the real control; locked at 0 = normal speed) -->
+    <g class="hint">
+      <title>Pitch: 0% (locked at normal speed)</title>
+      <rect x="576" y="276" width="52" height="244" fill="transparent" />
+      <text x="597.5" y="288" class="print tiny" text-anchor="middle">PITCH</text>
+      <rect x="593" y="296" width="9" height="216" rx="4.5" class="ctrl" />
+      {#each [0, 1, 2, 3, 4, 5, 6, 7, 8] as i (i)}
+        <rect x="607" y={306 + i * 24} width={i === 4 ? 12 : 7} height="1.4" class="print-fill" />
+      {/each}
+      <text x="622" y="309.5" class="print tiny" text-anchor="middle">+</text>
+      <text x="622" y="501.5" class="print tiny" text-anchor="middle">−</text>
+      <rect x="583" y="396" width="29" height="16" rx="3" fill="url(#{uid}-metal)" />
+      <rect x="583" y="403.3" width="29" height="1.4" class="ctrl" />
+    </g>
 
     <!-- cue lever -->
     <rect x="598" y="150" width="14" height="44" rx="3" class="ctrl" />
@@ -225,11 +287,13 @@
     <text x={cx} y="536" class="print small" text-anchor="middle">DIRECT DRIVE · QUARTZ LOCK · GRV-33</text>
   </svg>
 
-  <!-- 2. Platter rim with strobe dots (rotates) -->
+  <!-- 2. Platter (still: it is a circle) and its strobe dots (rotate) -->
+  <svg class="layer" viewBox={vb} aria-hidden="true" focusable="false">
+    <circle class="platter" {cx} {cy} r={PLATTER_R} />
+    <circle class="platter-hi" {cx} {cy} r={PLATTER_R - 0.8} />
+  </svg>
   <div class="layer spin" use:spin>
     <svg viewBox={vb} aria-hidden="true" focusable="false">
-      <circle class="platter" {cx} {cy} r={PLATTER_R} />
-      <circle class="platter-hi" {cx} {cy} r={PLATTER_R - 0.8} />
       {#each strobeOuter as a (a)}
         <rect class="dot" x={cx - 1.5} y={cy - PLATTER_R + 3} width="3" height="5" transform="rotate({a} {cx} {cy})" />
       {/each}
@@ -239,11 +303,17 @@
     </svg>
   </div>
 
-  <!-- 3. Record + static sheen; swapped with an animation on track change -->
+  <!-- 3. Record + static sheen; swapped with an animation on track change. The slide wrapper
+       carries the tuck (idle: half inside the sleeve), so the spin and swap stay separate. -->
+  <div class="layer slide" class:tuck style:--tuck="{tuckPct.toFixed(3)}%">
   {#key recordKey}
     <div class="layer record-wrap" in:recordIn out:recordOut>
+      <!-- Vinyl + grooves are perfect circles: drawn still, so thin rings are never resampled. -->
+      <div class="layer">
+        <RecordDisc {track} uid="{uid}-{recordKey}-base" part="base" />
+      </div>
       <div class="layer spin" use:spin>
-        <RecordDisc {track} uid="{uid}-{recordKey}" />
+        <RecordDisc {track} uid="{uid}-{recordKey}" part="spin" {dimmed} />
       </div>
       <svg class="layer" viewBox={vb} aria-hidden="true" focusable="false">
         <defs>
@@ -274,6 +344,12 @@
       </svg>
     </div>
   {/key}
+  </div>
+
+  <!-- 3b. Sleeve: above the record so the record tucks into it -->
+  {#if sleeve}
+    <div class="layer sleeve-layer">{@render sleeve()}</div>
+  {/if}
 
   <!-- 4. Spindle -->
   <svg class="layer" viewBox={vb} aria-hidden="true" focusable="false">
@@ -326,6 +402,10 @@
       <circle cx={PIVOT.x} cy={PIVOT.y} r="7.5" class="arm-dark" />
     </svg>
   </div>
+
+  {#if overlay}
+    <div class="layer overlay">{@render overlay()}</div>
+  {/if}
 </div>
 
 <style>
@@ -355,6 +435,21 @@
   }
   .record-wrap {
     transform-origin: var(--spindle-origin);
+  }
+  /* Idle: the record slides half into the sleeve; a track starting slides it back out. */
+  .slide {
+    transition: transform 900ms var(--ease-out);
+  }
+  .slide.tuck {
+    transform: translateX(var(--tuck));
+    transition-duration: 1100ms;
+  }
+  :global([data-motion='reduced']) .slide {
+    transition: none;
+  }
+  .sleeve-layer,
+  .overlay {
+    pointer-events: none;
   }
   .arm {
     transform-origin: var(--pivot-origin);
@@ -439,9 +534,54 @@
   .strobe-on {
     fill: #ff7a3c;
   }
+  /* The selected-speed LED glows faintly whenever a record is on, fully while spinning, and
+     blinks while a song is being fetched. */
+  .powered .led {
+    opacity: 0.4;
+  }
   .spinning .led,
   .spinning .strobe-on {
     opacity: 1;
+  }
+  .loading .led {
+    animation: led-blink 0.9s steps(2, jump-none) infinite;
+  }
+  @keyframes led-blink {
+    0% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0.15;
+    }
+  }
+  :global([data-motion='reduced']) .loading .led {
+    animation: none;
+    opacity: 0.8;
+  }
+
+  /* Speed keys: the selected one reads pressed (lighter face, bright print, lit bar). */
+  .key.on {
+    fill: var(--tt-metal-dark);
+  }
+  .key-bar {
+    fill: var(--led);
+    opacity: 0.85;
+  }
+  .key-text {
+    opacity: 0.55;
+  }
+  .key-text.on {
+    fill: #fff;
+    opacity: 1;
+  }
+  .print.tiny {
+    font-size: 7px;
+    letter-spacing: 0.6px;
+  }
+  /* Native tooltips on the printed controls; the stage itself ignores the pointer. */
+  .hint {
+    pointer-events: auto;
+    cursor: help;
   }
 
   .platter {

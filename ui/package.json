@@ -9,15 +9,19 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "vitest --run"
+    "test": "vitest --run",
+    "tauri": "cd .. && tauri"
   },
   "dependencies": {
     "@fontsource-variable/inter-tight": "5.3.0",
+    "@fontsource/instrument-serif": "5.3.0",
     "@fontsource/silkscreen": "5.3.0",
-    "@tauri-apps/api": "2.12.4"
+    "@tauri-apps/api": "2.12.4",
+    "gsap": "3.15.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "@tauri-apps/cli": "2.9.1",
     "svelte": "5.57.2",
     "svelte-check": "4.7.7",
     "typescript": "6.0.3",

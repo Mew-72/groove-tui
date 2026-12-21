@@ -5,8 +5,16 @@
  * Angles are degrees, times are milliseconds, speeds are degrees per second.
  */
 
-/** 33 1/3 rpm = 200 degrees per second. */
+/** 33 1/3 rpm = 200 degrees per second (reference constant for real turntable speed). */
 export const RPM_33_DEG_PER_SEC = (100 / 3) * 6;
+
+/**
+ * Platter display speed. Spun deliberately slower than a real deck (12 rpm = 72 deg/s,
+ * one turn every 5 s) so the artwork and strobe read calmly on screen.
+ */
+export const PLATTER_RPM = 12;
+export const PLATTER_DEG_PER_SEC = PLATTER_RPM * 6;
+
 export const SPIN_UP_MS = 1200;
 export const SPIN_DOWN_MS = 2000;
 
@@ -57,13 +65,13 @@ export class PlatterMotor {
 
   /** Spin up (true) or coast down (false) starting at `now`. */
   setRunning(running: boolean, now: number): void {
-    const target = running ? RPM_33_DEG_PER_SEC : 0;
+    const target = running ? PLATTER_DEG_PER_SEC : 0;
     if (this.ramp.toSpeed === target) return;
     const speed = this.speed(now);
     const angle = this.angle(now);
     const full = running ? SPIN_UP_MS : SPIN_DOWN_MS;
     // A partial ramp (toggled mid-way) takes proportionally less time.
-    const fraction = Math.abs(target - speed) / RPM_33_DEG_PER_SEC;
+    const fraction = Math.abs(target - speed) / PLATTER_DEG_PER_SEC;
     this.ramp = {
       startAt: now,
       startAngle: angle,

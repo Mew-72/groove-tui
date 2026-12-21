@@ -10,7 +10,8 @@
   class:dark
   aria-label="Dark theme"
   aria-pressed={dark}
-  title="Toggle theme (T)"
+  aria-keyshortcuts="T"
+  title={dark ? 'Switch to light theme (T)' : 'Switch to dark theme (T)'}
   onclick={() => ui.toggleTheme()}
 >
   <span class="g sun"><Icon name="sun" size={19} /></span>

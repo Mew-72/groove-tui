@@ -68,7 +68,7 @@
     transition: opacity 900ms var(--ease-out);
   }
   .ambient.ready {
-    opacity: var(--intensity);
+    opacity: calc(var(--intensity) * var(--np-ambient, 1));
   }
   .blob {
     position: absolute;

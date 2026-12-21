@@ -3,15 +3,21 @@ import {
   toIpcError,
   type Backend,
   type IpcError,
+  type PlayerSnapshot,
   type PlayerStateEvent,
   type PlayerStatus,
+  type QueueEvent,
+  type RepeatMode,
   type Track,
   type Unlisten,
 } from '../ipc';
 import { PositionInterpolator } from '../interpolate';
+import { addToQueue, cycleRepeat, moveItem, playNext, removeAt, shuffle } from '../queue-ops';
+import { decodeResume, encodeResume, RESUME_KEY, resumeEnabled, resumePosition, type ResumeState } from '../resume';
 import { clock } from './clock.svelte';
 
 const VOLUME_KEY = 'groove.volume';
+const REPEAT_KEY = 'groove.repeat';
 const SEEK_STEP_SECS = 5;
 
 function loadVolume(): number {
@@ -24,9 +30,20 @@ function loadVolume(): number {
   return 0.8;
 }
 
+function loadRepeat(): RepeatMode {
+  try {
+    const raw = localStorage.getItem(REPEAT_KEY);
+    if (raw === 'off' || raw === 'all' || raw === 'one') return raw;
+  } catch {
+    /* storage unavailable */
+  }
+  return 'off';
+}
+
 /**
- * Player state mirrored from backend events, plus the queue and history which the UI
- * reconstructs from track changes (the contract has no queue event).
+ * Player state mirrored from backend events. Contract v2: `player://queue` is the source of
+ * truth for the queue and history. Local edits are applied optimistically for snappiness and
+ * then replaced by the authoritative event payload.
  */
 class PlayerStore {
   status = $state<PlayerStatus>('idle');
@@ -39,6 +56,7 @@ class PlayerStore {
   level = $state(0);
   queue = $state<Track[]>([]);
   history = $state<Track[]>([]);
+  repeat = $state<RepeatMode>(loadRepeat());
   lastError = $state<IpcError | null>(null);
   /** True while the user drags the scrubber. */
   scrubbing = $state(false);
@@ -58,9 +76,23 @@ class PlayerStore {
   private backend: Backend | null = null;
   private unlisten: Unlisten[] = [];
   private releaseClock: (() => void) | null = null;
+  /** Restored-from-storage track waiting for play() to seek to its saved position. */
+  private resumeAt: { id: string; secs: number } | null = null;
+  private persistReady = false;
+  private lastPersist = 0;
 
   isPlaying = $derived(this.status === 'playing');
   hasTrack = $derived(this.track !== null);
+
+  private loadingFlag = $state(false);
+
+  /**
+   * True while a song is being fetched/started (from `play()` until the backend reports
+   * playing/paused/idle, or an error arrives). Read-only.
+   */
+  get loading(): boolean {
+    return this.loadingFlag;
+  }
 
   async init(): Promise<void> {
     if (this.backend) return;
@@ -73,19 +105,33 @@ class PlayerStore {
         this.interp.ingest(e.position_secs, e.duration_secs, performance.now());
         if (e.duration_secs > 0) this.duration = e.duration_secs;
         if (!this.isPlaying) this.bump();
+        this.persistSoon();
       }),
       backend.listen('player://level', (e) => {
         this.level = Math.max(0, Math.min(1, e.level));
       }),
       backend.listen('player://error', (e) => {
         this.lastError = e;
+        this.loadingFlag = false;
       }),
+      // Contract v2: the queue event is authoritative; it replaces any optimistic local edit.
+      backend.listen('player://queue', (e) => this.applyQueue(e)),
     ]);
     await this.run(() => backend.set_volume(this.effectiveVolume()));
+    // Push the persisted repeat mode, then resync everything from the backend snapshot. This
+    // covers a webview reload: the backend may already be mid-playback with a populated queue.
+    await this.run((b) => b.set_repeat(this.repeat));
+    await this.run(async (b) => this.applySnapshot(await b.get_state()));
+    // Fresh launch (backend has nothing loaded): bring back the last track + position, paused.
+    if (!this.track) await this.restoreSession();
+    this.persistReady = true;
+    window.addEventListener('pagehide', this.persistNow);
     this.ready = true;
   }
 
   dispose(): void {
+    this.persistNow();
+    window.removeEventListener('pagehide', this.persistNow);
     for (const off of this.unlisten) off();
     this.unlisten = [];
     this.releaseClock?.();
@@ -117,8 +163,13 @@ class PlayerStore {
   // ---- commands -----------------------------------------------------------------------
 
   async play(track: Track): Promise<void> {
+    if (this.resumeAt && this.resumeAt.id !== track.id) this.resumeAt = null;
     this.applyState({ status: 'loading', track });
-    await this.run((b) => b.play(track));
+    const failed = await this.run((b) => b.play(track));
+    // A rejected play() must not leave the UI stuck in 'loading'.
+    if (failed && this.status === 'loading' && this.track?.id === track.id) {
+      this.applyState({ status: 'error', track, message: this.lastError?.message ?? null });
+    }
   }
 
   async togglePlay(): Promise<void> {
@@ -153,6 +204,13 @@ class PlayerStore {
     const target = Math.max(0, Math.min(max, secs));
     this.interp.seek(target, performance.now());
     this.bump();
+    // A restored-but-not-started track has nothing loaded in the backend yet: just move the
+    // resume point; play() seeks there once the song starts.
+    if (this.resumeAt && this.resumeAt.id === this.track.id && this.status !== 'playing' && this.status !== 'paused') {
+      this.resumeAt = { id: this.track.id, secs: target };
+      this.persistNow();
+      return;
+    }
     await this.run((b) => b.seek(target));
   }
 
@@ -187,8 +245,82 @@ class PlayerStore {
   }
 
   async enqueue(track: Track): Promise<void> {
-    this.queue = [...this.queue, track];
+    this.queue = addToQueue(this.queue, track); // optimistic; player://queue confirms
     await this.run((b) => b.enqueue(track));
+  }
+
+  /** Insert a track at the front of the queue so it plays next. */
+  async playNext(track: Track): Promise<void> {
+    const next = playNext(this.queue, track);
+    this.queue = next; // optimistic
+    await this.run((b) => b.set_queue(next));
+  }
+
+  /** Remove the upcoming item at `index`. */
+  async removeFromQueue(index: number): Promise<void> {
+    const next = removeAt(this.queue, index);
+    this.queue = next; // optimistic
+    await this.run((b) => b.set_queue(next));
+  }
+
+  /** Move an upcoming item (drag reorder / keyboard reorder). */
+  async reorderQueue(from: number, to: number): Promise<void> {
+    const next = moveItem(this.queue, from, to);
+    this.queue = next; // optimistic
+    await this.run((b) => b.set_queue(next));
+  }
+
+  /** Clear the whole upcoming queue (keeps the current track and history). */
+  async clearQueue(): Promise<void> {
+    this.queue = [];
+    await this.run((b) => b.set_queue([]));
+  }
+
+  /** Shuffle only the upcoming queue (Fisher-Yates). */
+  async shuffleQueue(): Promise<void> {
+    const next = shuffle(this.queue);
+    this.queue = next; // optimistic
+    await this.run((b) => b.set_queue(next));
+  }
+
+  /** Play an upcoming item immediately, dropping the ones before it. */
+  async playFromQueue(index: number): Promise<void> {
+    const track = this.queue[index];
+    if (!track) return;
+    // Drop everything up to and including the chosen track; set_queue + play; the queue
+    // event reconciles. Keeping the tail means "play this, keep what came after it".
+    const tail = this.queue.slice(index + 1);
+    this.queue = tail; // optimistic
+    await this.run((b) => b.set_queue(tail));
+    await this.play(track);
+  }
+
+  /**
+   * Play a whole list (a playlist, Liked or Recent): `tracks[start]` now, the tracks after it
+   * become the upcoming queue. `shuffled` shuffles that queue.
+   */
+  async playAll(tracks: Track[], start = 0, shuffled = false): Promise<void> {
+    const first = tracks[start];
+    if (!first) return;
+    let rest = tracks.slice(start + 1);
+    if (shuffled) rest = shuffle(rest);
+    this.queue = rest; // optimistic
+    await this.run((b) => b.set_queue(rest));
+    await this.play(first);
+  }
+
+  async setRepeat(mode: RepeatMode): Promise<void> {
+    this.repeat = mode;
+    try {
+      localStorage.setItem(REPEAT_KEY, mode);
+    } catch {
+      /* ignore */
+    }
+    await this.run((b) => b.set_repeat(mode));
+  }
+
+  cycleRepeat(): Promise<void> {
+    return this.setRepeat(cycleRepeat(this.repeat));
   }
 
   async setVolume(v: number): Promise<void> {
@@ -227,12 +359,15 @@ class PlayerStore {
     clock.touch();
   }
 
-  private async run(fn: (backend: Backend) => Promise<void>): Promise<void> {
+  /** Runs a backend command; records a rejection in `lastError`. Resolves true if it failed. */
+  private async run(fn: (backend: Backend) => Promise<void>): Promise<boolean> {
     const backend = this.backend ?? (await getBackend());
     try {
       await fn(backend);
+      return false;
     } catch (error) {
       this.lastError = toIpcError(error);
+      return true;
     }
   }
 
@@ -242,8 +377,9 @@ class PlayerStore {
     const current = this.track;
 
     if (incoming && incoming.id !== current?.id) {
-      this.reconcileQueue(current, incoming);
+      // Queue/history are driven by player://queue now, not reconstructed here.
       this.track = incoming;
+      if (this.resumeAt && this.resumeAt.id !== incoming.id) this.resumeAt = null;
       this.duration = incoming.duration_secs ?? 0;
       this.interp.reset(now, this.duration);
       this.level = 0;
@@ -254,6 +390,7 @@ class PlayerStore {
     }
 
     this.status = e.status;
+    this.loadingFlag = e.status === 'loading';
     this.message = e.message ?? null;
     if (e.status !== 'playing') this.level = 0;
     this.interp.setPlaying(e.status === 'playing', now);
@@ -265,24 +402,82 @@ class PlayerStore {
       this.releaseClock = null;
     }
     this.bump();
+
+    // The restored track has actually started: jump to where the user left off.
+    const resume = this.resumeAt;
+    if (resume && (e.status === 'playing' || e.status === 'paused') && this.track?.id === resume.id) {
+      this.resumeAt = null;
+      if (resume.secs > 0) void this.seek(resume.secs);
+    } else if (resume && e.status === 'error') {
+      this.resumeAt = null;
+    }
+    if (e.status !== 'playing' && e.status !== 'loading') this.persistNow();
   }
 
-  /** Keep the mirrored queue/history in line with how the backend moved between tracks. */
-  private reconcileQueue(current: Track | null, incoming: Track): void {
-    const lastPlayed = this.history[this.history.length - 1];
-    if (lastPlayed && lastPlayed.id === incoming.id) {
-      // previous(): history top becomes current, current goes back to the queue front.
-      this.history = this.history.slice(0, -1);
-      if (current) this.queue = [current, ...this.queue];
-      return;
+  /** Authoritative queue/history from `player://queue`; replaces any optimistic local edit. */
+  private applyQueue(e: QueueEvent): void {
+    this.queue = e.upcoming;
+    this.history = e.history;
+    this.persistNow();
+  }
+
+  // ---- resume after reopening ---------------------------------------------------------
+
+  /** Restores the last session's track, position and queue without starting playback. */
+  private async restoreSession(): Promise<void> {
+    if (!resumeEnabled()) return;
+    let saved: ResumeState | null = null;
+    try {
+      saved = decodeResume(localStorage.getItem(RESUME_KEY));
+    } catch {
+      /* storage unavailable */
     }
-    const queued = this.queue.findIndex((t) => t.id === incoming.id);
-    if (queued === 0) {
-      this.queue = this.queue.slice(1);
-    } else if (queued > 0) {
-      this.queue = this.queue.filter((_, i) => i !== queued);
+    if (!saved) return;
+    const secs = resumePosition(saved.position, saved.track.duration_secs);
+    const now = performance.now();
+    this.track = saved.track;
+    this.duration = saved.track.duration_secs ?? 0;
+    this.interp.reset(now, this.duration);
+    if (secs > 0) this.interp.seek(secs, now);
+    this.resumeAt = { id: saved.track.id, secs };
+    if (this.queue.length === 0 && saved.queue.length > 0) {
+      const q = saved.queue;
+      this.queue = q; // optimistic; player://queue confirms
+      await this.run((b) => b.set_queue(q));
     }
-    if (current) this.history = [...this.history, current].slice(-50);
+    this.bump();
+  }
+
+  /** Throttled save for the ~20 Hz position stream. */
+  private persistSoon(): void {
+    const now = performance.now();
+    if (now - this.lastPersist < 4000) return;
+    this.persistNow();
+  }
+
+  /** Arrow property so it can be used directly as an event listener. */
+  private persistNow = (): void => {
+    if (!this.persistReady || !this.track || !resumeEnabled()) return;
+    this.lastPersist = performance.now();
+    const pos = this.resumeAt && this.resumeAt.id === this.track.id ? this.resumeAt.secs : this.positionNow();
+    const raw = encodeResume(this.track, pos, this.queue);
+    if (!raw) return;
+    try {
+      localStorage.setItem(RESUME_KEY, raw);
+    } catch {
+      /* storage full or unavailable */
+    }
+  };
+
+  /** Full resync from `get_state()` (e.g. after a webview reload). */
+  private applySnapshot(s: PlayerSnapshot): void {
+    this.applyState({ status: s.status, track: s.track, message: s.message });
+    this.queue = s.upcoming;
+    this.history = s.history;
+    this.repeat = s.repeat;
+    if (s.duration_secs > 0) this.duration = s.duration_secs;
+    this.interp.ingest(s.position_secs, s.duration_secs, performance.now());
+    this.bump();
   }
 }
 

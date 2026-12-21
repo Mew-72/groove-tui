@@ -4,3 +4,9 @@
 /rustypipe_reports
 *m4a
 *mp3
+/src-tauri/target
+/src-tauri/gen
+rustypipe_cache.json
+.agents/
+.kiro/
+skills-lock.json

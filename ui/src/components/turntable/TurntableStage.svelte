@@ -4,11 +4,13 @@
   import { ui } from '../../lib/stores/ui.svelte';
   import { VIEW } from '../../lib/turntable-geometry';
   import type { TonearmMode } from '../../lib/turntable-math';
+  import { turntableVisual } from '../../lib/player-ui';
   import Turntable from './Turntable.svelte';
 
   let el: HTMLDivElement | undefined = $state();
   let box = { x: 0, y: 0, w: 0, h: 0 };
   let placed = $state(false);
+  let hidden = $state(false);
 
   const ASPECT = VIEW.w / VIEW.h;
 
@@ -51,7 +53,12 @@
   function place(slot: HTMLElement, animate: boolean) {
     if (!el) return;
     const next = slotRect(slot);
-    if (next.w < 1 || next.h < 1) return;
+    // Slot collapsed (hidden on this page, or a layout with no deck): hide the stage cleanly.
+    if (next.w < 1 || next.h < 1 || slot.offsetWidth < 1 || slot.offsetHeight < 1) {
+      hidden = true;
+      return;
+    }
+    hidden = false;
     if (same(next, box) && placed) return;
 
     if (!animate || !placed || ui.reducedMotion) {
@@ -76,42 +83,73 @@
 
   $effect(() => {
     const slot = stage.slots[ui.page];
-    if (!slot || !el) return;
+    if (!slot || !el) {
+      hidden = true;
+      return;
+    }
+
+    // rAF-throttle: coalesce bursts of geometry notifications into one re-place per frame.
+    let raf = 0;
+    let wantAnimate = true;
+    const schedule = (animate: boolean) => {
+      wantAnimate = wantAnimate && animate;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const a = wantAnimate;
+        wantAnimate = true;
+        place(slot, a);
+      });
+    };
+
+    // First placement animates (page change); subsequent geometry changes snap.
     place(slot, true);
-    const ro = new ResizeObserver(() => place(slot, false));
+
+    // Observe the slot itself AND its layout ancestors: a container-query flip can MOVE the
+    // slot (new grid cell) without resizing it, which a slot-only observer would miss.
+    const ro = new ResizeObserver(() => schedule(false));
     ro.observe(slot);
-    const onResize = () => place(slot, false);
+    let node = slot.parentElement;
+    let climbed = 0;
+    while (node && climbed < 6) {
+      ro.observe(node);
+      node = node.parentElement;
+      climbed++;
+    }
+
+    const onResize = () => schedule(false);
     window.addEventListener('resize', onResize);
+
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
       window.removeEventListener('resize', onResize);
     };
   });
 
-  const armMode: TonearmMode = $derived.by(() => {
-    if (!player.track) return 'rest';
-    switch (player.status) {
-      case 'playing':
-        return player.scrubbing ? 'cue' : 'play';
-      case 'loading':
-      case 'paused':
-        return 'cue';
-      default:
-        return 'rest';
-    }
-  });
+  const hasSlot = $derived(stage.slots[ui.page] !== undefined);
+  const visual = $derived(turntableVisual(player.status, player.track !== null, player.scrubbing));
+  const armMode: TonearmMode = $derived(visual.armMode);
+  const loading = $derived(player.loading);
 
   const progress = $derived(player.scrubPreview !== null && player.duration > 0 ? player.scrubPreview / player.duration : player.progress());
 </script>
 
-<div class="stage" class:placed bind:this={el} aria-hidden="true">
+<!-- Shared, FLIP-positioned turntable for pages that register a TurntableSlot. -->
+<div class="stage" class:placed={placed && !hidden} bind:this={el} aria-hidden="true" data-turntable-stage>
+  <!-- Only drawn while a page has a slot: Now Playing draws its own turntable inside its
+       parallax scene, so with no slot registered this stage stays empty (no second rAF loop). -->
+  {#if hasSlot}
   <Turntable
     track={player.track}
-    spinning={player.status === 'playing'}
+    spinning={visual.spinning}
+    dimmed={visual.dimmed}
+    {loading}
     {armMode}
     {progress}
     reducedMotion={ui.reducedMotion}
   />
+  {/if}
 </div>
 
 <style>

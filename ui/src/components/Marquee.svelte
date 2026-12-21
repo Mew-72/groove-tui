@@ -1,15 +1,16 @@
 <script lang="ts">
   import { ui } from '../lib/stores/ui.svelte';
+  import { marqueeTiming } from '../lib/player-ui';
 
   interface Props {
     text: string;
     class?: string;
-    /** Scroll speed in px/s. */
+    /** Scroll speed in px/s (capped at MARQUEE_MAX_SPEED so it stays readable). */
     speed?: number;
   }
-  let { text, class: className = '', speed = 34 }: Props = $props();
+  let { text, class: className = '', speed = 22 }: Props = $props();
 
-  const GAP = 48;
+  const GAP = 56;
   let box: HTMLSpanElement | undefined = $state();
   let copy: HTMLSpanElement | undefined = $state();
   let textWidth = $state(0);
@@ -31,15 +32,18 @@
     return () => ro.disconnect();
   });
 
-  const run = $derived(textWidth > boxWidth + 1 && !ui.reducedMotion);
-  const distance = $derived(textWidth + GAP);
-  // Hold for ~12% of the cycle at the start so the beginning is readable.
-  const duration = $derived(distance / speed / 0.88);
+  const timing = $derived(marqueeTiming(textWidth, boxWidth, speed, GAP, ui.reducedMotion));
+  const run = $derived(timing.run);
 </script>
 
-<span class="marquee {className}" class:run bind:this={box} title={run ? text : undefined}>
+<!--
+  Decorative scroll for text that does not fit. The full text is always available: as the
+  accessible text (the duplicate copy is aria-hidden) and as a tooltip when it scrolls or is
+  ellipsized. It holds still at the start of each cycle and pauses on hover / focus.
+-->
+<span class="marquee {className}" class:run bind:this={box} title={textWidth > boxWidth + 1 ? text : undefined}>
   {#key text}
-    <span class="track" style:--dist="{distance}px" style:--dur="{duration}s" style:--gap="{GAP}px">
+    <span class="track" style:--dist="{timing.distance}px" style:--dur="{timing.duration}s" style:--gap="{GAP}px">
       <span class="copy" bind:this={copy}>{text}</span>
       {#if run}<span class="copy" aria-hidden="true">{text}</span>{/if}
     </span>
@@ -52,6 +56,7 @@
     overflow: hidden;
     white-space: nowrap;
     min-width: 0;
+    max-width: 100%;
   }
   .track {
     display: block;
@@ -61,10 +66,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* Soft edges so text fades out instead of being cut; padding keeps the first glyph clear
+     of the left fade while it holds. */
   .run {
-    mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 28px), transparent 100%);
-    padding-left: 14px;
-    margin-left: -14px;
+    mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 32px), transparent 100%);
+    padding-left: 16px;
+    margin-left: -16px;
   }
   .run .track {
     display: inline-flex;
@@ -76,12 +83,16 @@
     flex: none;
     overflow: visible;
   }
-  .run:hover .track {
+  .run:hover .track,
+  .run:focus-within .track,
+  :global(:hover > .marquee.run) .track,
+  :global(:focus-visible > .marquee.run) .track {
     animation-play-state: paused;
   }
+  /* Hold share matches MARQUEE_HOLD in lib/player-ui.ts. */
   @keyframes marquee {
     0%,
-    12% {
+    22% {
       transform: translateX(0);
     }
     100% {

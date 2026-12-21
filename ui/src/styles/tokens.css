@@ -5,18 +5,39 @@
 :root {
   --font-sans: 'Inter Tight Variable', 'Inter Tight', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-pixel: 'Silkscreen', ui-monospace, 'Cascadia Mono', monospace;
+  /* Library page only: a high-contrast transitional serif for editorial headings. */
+  --font-serif: 'Instrument Serif', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
+  /* The bundled Inter Tight variable, pushed to its heaviest weights for wordmarks/counts. */
+  --font-heavy: 'Inter Tight Variable', 'Inter Tight', 'Segoe UI Variable Display', system-ui, sans-serif;
 
   --tracking-tight: -0.045em;
   --tracking-display: -0.06em;
   --tracking-caps: 0.08em;
 
+  /* Radius primitives. */
   --radius-xs: 6px;
   --radius-s: 10px;
   --radius-m: 16px;
   --radius-l: 24px;
   --radius-xl: 32px;
   --radius-pill: 999px;
+  /* Radius roles: use these in components so the same kind of thing has the same corner. */
+  /* Poster look: cards, dialogs and fields are square or near-square (paper, hairlines). */
+  --radius-hair: 2px;
+  --radius-card: var(--radius-hair); /* cards, popovers, notices */
+  --radius-dialog: 0px; /* modal dialogs, sheets */
+  --radius-button: var(--radius-pill); /* text buttons / pills */
+  --radius-control: var(--radius-s); /* icon buttons, chips, list rows */
+  --radius-input: var(--radius-hair); /* text fields, selects */
+  --radius-thumb: var(--radius-xs); /* small cover art, code chips */
 
+  /*
+   * Spacing: an 8px grid. --space-unit is the base; --space-2/4/5/6/7/8/9/10 are whole
+   * multiples of it. --space-1 (4px) and --space-3 (12px) are half-steps for tight insides
+   * (icon gaps, chip padding) only; layout gaps should use whole steps.
+   */
+  --space-unit: 8px;
+  --space-0: 0;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -25,6 +46,29 @@
   --space-6: 32px;
   --space-7: 48px;
   --space-8: 64px;
+  --space-9: 80px;
+  --space-10: 96px;
+  /* Spacing roles. */
+  --pad-card: var(--space-4);
+  --pad-dialog: var(--space-5);
+  --gap-row: var(--space-1);
+  --gap-section: var(--space-5);
+  /* Page gutter: 32px on wide windows, down to 16px on small laptops. */
+  --gutter-page: clamp(var(--space-4), 3vw, var(--space-6));
+
+  /*
+   * Type scale. Metadata never goes below --text-xs (12px); --text-2xs (11px) is for
+   * uppercase tracked labels (.caps) and pixel badges only.
+   */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+  --text-2xl: 32px;
+  --leading-tight: 1.15;
+  --leading-normal: 1.4;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in: cubic-bezier(0.55, 0, 0.75, 0.25);
@@ -37,6 +81,7 @@
 
   --led: #ff5b2e;
   --focus-width: 2px;
+  --focus-offset: 2px;
 }
 
 [data-theme='dark'] {
@@ -46,8 +91,9 @@
   --bg-glow-2: rgba(140, 146, 160, 0.1);
   --bg-vignette: rgba(0, 0, 0, 0.55);
   --fg: #f3f3f1;
-  --fg-muted: rgba(243, 243, 241, 0.62);
-  --fg-faint: rgba(243, 243, 241, 0.36);
+  /* Over --bg: muted ~7.4:1, faint ~4.7:1 (WCAG AA for small text). */
+  --fg-muted: rgba(243, 243, 241, 0.68);
+  --fg-faint: rgba(243, 243, 241, 0.5);
   --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.22);
   --surface: rgba(255, 255, 255, 0.04);
@@ -56,7 +102,8 @@
 
   --panel: #0a0a0b;
   --panel-fg: #f4f4f2;
-  --panel-muted: rgba(244, 244, 242, 0.5);
+  /* ~6.7:1 over --panel. */
+  --panel-muted: rgba(244, 244, 242, 0.6);
   --panel-on: #f4f4f2;
   --panel-on-fg: #0a0a0b;
 
@@ -83,8 +130,29 @@
   --ambient-scrim: linear-gradient(180deg, rgba(14, 14, 16, 0.42), rgba(14, 14, 16, 0.58)),
     radial-gradient(90% 80% at 30% 50%, transparent, rgba(10, 10, 12, 0.35));
   --lyric-active: #ffffff;
-  --lyric-sung: rgba(255, 255, 255, 0.55);
-  --lyric-dim: rgba(255, 255, 255, 0.32);
+  --lyric-sung: rgba(255, 255, 255, 0.58);
+  /* Upcoming lines are large text: >= 3:1. */
+  --lyric-dim: rgba(255, 255, 255, 0.4);
+
+  /* Library page. Teal (Playlists / Ref A), lime (Liked / Ref C), warm cards (Recent / Ref B). */
+  --lib-teal-1: #0b3c46;
+  --lib-teal-2: #2f7d86;
+  --lib-teal-3: #9fd3da;
+  --lib-teal-fg: #e7fbff;
+  --lib-lime: #c3ee16;
+  --lib-lime-2: #d6ff3d;
+  --lib-lime-fg: #0a0a0b;
+  --lib-card: #232527;
+  --nav-base: #232527;
+  --lib-card-fg: #f3f3f1;
+  --lib-card-sub: rgba(243, 243, 241, 0.56);
+  --lib-card-shadow: 0 24px 48px -22px rgba(0, 0, 0, 0.7);
+  --lib-hairline: rgba(255, 255, 255, 0.16);
+  --lib-folder-fg: #ffffff;
+  --lib-notif-bg: #2a2c2e;
+  --lib-notif-fg: #f3f3f1;
+  --lib-bubble-bg: #0a0a0b;
+  --lib-bubble-fg: #f3f3f1;
 
   /* Turntable */
   --tt-plinth-top: #232325;
@@ -118,8 +186,9 @@
   --bg-glow-2: rgba(220, 216, 206, 0.45);
   --bg-vignette: rgba(120, 116, 104, 0.12);
   --fg: #0c0c0c;
-  --fg-muted: rgba(12, 12, 12, 0.56);
-  --fg-faint: rgba(12, 12, 12, 0.34);
+  /* Over --bg: muted ~7:1, faint ~4.6:1 (WCAG AA for small text). */
+  --fg-muted: rgba(12, 12, 12, 0.7);
+  --fg-faint: rgba(12, 12, 12, 0.58);
   --line: rgba(0, 0, 0, 0.1);
   --line-strong: rgba(0, 0, 0, 0.55);
   --surface: rgba(0, 0, 0, 0.03);
@@ -128,7 +197,7 @@
 
   --panel: #0b0b0b;
   --panel-fg: #f4f4f2;
-  --panel-muted: rgba(244, 244, 242, 0.5);
+  --panel-muted: rgba(244, 244, 242, 0.6);
   --panel-on: #f4f4f2;
   --panel-on-fg: #0b0b0b;
 
@@ -153,8 +222,28 @@
 
   --ambient-scrim: linear-gradient(180deg, rgba(243, 242, 238, 0.55), rgba(243, 242, 238, 0.7));
   --lyric-active: #0b0b0b;
-  --lyric-sung: rgba(11, 11, 11, 0.5);
-  --lyric-dim: rgba(11, 11, 11, 0.28);
+  --lyric-sung: rgba(11, 11, 11, 0.56);
+  --lyric-dim: rgba(11, 11, 11, 0.45);
+
+  /* Library page. Light theme follows the reference posters directly. */
+  --lib-teal-1: #0b3c46;
+  --lib-teal-2: #2f7d86;
+  --lib-teal-3: #9fd3da;
+  --lib-teal-fg: #ffffff;
+  --lib-lime: #d4ff1a;
+  --lib-lime-2: #e6ff3d;
+  --lib-lime-fg: #0a0a0b;
+  --lib-card: #ffffff;
+  --nav-base: #ffffff;
+  --lib-card-fg: #121212;
+  --lib-card-sub: rgba(18, 18, 18, 0.64);
+  --lib-card-shadow: 0 24px 50px -22px rgba(60, 50, 30, 0.28);
+  --lib-hairline: rgba(0, 0, 0, 0.14);
+  --lib-folder-fg: #ffffff;
+  --lib-notif-bg: #ffffff;
+  --lib-notif-fg: #121212;
+  --lib-bubble-bg: #0b0b0b;
+  --lib-bubble-fg: #f4f4f2;
 
   --tt-plinth-top: #2a2a2a;
   --tt-plinth-bottom: #151515;

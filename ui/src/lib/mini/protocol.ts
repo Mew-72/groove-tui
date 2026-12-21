@@ -6,7 +6,7 @@
  * sends commands back. This works the same for a Tauri window, a Document Picture-in-Picture
  * window and a plain browser popup.
  */
-import type { PlayerStatus, Track } from '../ipc';
+import type { PlayerStatus, RepeatMode, Track } from '../ipc';
 import type { Theme } from '../stores/ui.svelte';
 
 export const MINI_CHANNEL = 'groove.mini';
@@ -24,7 +24,27 @@ export interface MiniSnapshot {
   canGoBack: boolean;
   volume: number;
   muted: boolean;
+  repeat: RepeatMode;
   theme: Theme;
+  /** The main window's poster palette (--art-* colours); absent from older main windows. */
+  palette?: MiniPalette;
+  /** The main window's resolved reduced-motion setting (ui.reducedMotion). */
+  reducedMotion?: boolean;
+}
+
+/** The five --art-* colours the main window paints with (see lib/palette.ts). */
+export interface MiniPalette {
+  paper: string;
+  ink: string;
+  accent: string;
+  accent2: string;
+  glow: string;
+}
+
+/** Inline style string setting --art-paper / --art-ink / ... from a mini palette. */
+export function miniPaletteStyle(p: MiniPalette | null | undefined): string | undefined {
+  if (!p) return undefined;
+  return `--art-paper: ${p.paper}; --art-ink: ${p.ink}; --art-accent: ${p.accent}; --art-accent2: ${p.accent2}; --art-glow: ${p.glow}`;
 }
 
 export type MiniCommand =
@@ -34,6 +54,8 @@ export type MiniCommand =
   | { name: 'seek'; secs: number }
   | { name: 'volume'; value: number }
   | { name: 'mute' }
+  | { name: 'repeat' }
+  | { name: 'shuffle' }
   | { name: 'theme' };
 
 /**

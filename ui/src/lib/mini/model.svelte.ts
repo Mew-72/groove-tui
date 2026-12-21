@@ -5,8 +5,18 @@
  */
 import { player } from '../stores/player.svelte';
 import { ui } from '../stores/ui.svelte';
-import { CLOSE_GRACE_MS, epochNow, type MiniCommand, type MiniSnapshot } from './protocol';
+import { CLOSE_GRACE_MS, epochNow, type MiniCommand, type MiniPalette, type MiniSnapshot } from './protocol';
 import { createTransport } from './transport';
+
+/**
+ * Where snapshots read the main window's poster palette from. The host sets it (main window
+ * only), so the mini window never loads the palette store or extracts colours itself.
+ * Reading it inside `watchPlayer` makes a palette change push a snapshot.
+ */
+let paletteSource: (() => MiniPalette) | null = null;
+export function setMiniPaletteSource(source: (() => MiniPalette) | null): void {
+  paletteSource = source;
+}
 
 export interface MiniModel {
   /** Latest state; null until the main window answers. */
@@ -32,7 +42,10 @@ export function snapshotNow(): MiniSnapshot {
     canGoBack: player.track !== null,
     volume: player.volume,
     muted: player.muted,
+    repeat: player.repeat,
     theme: ui.theme,
+    reducedMotion: ui.reducedMotion,
+    ...(paletteSource ? { palette: paletteSource() } : {}),
   };
 }
 
@@ -43,11 +56,16 @@ export function watchPlayer(onChange: () => void): () => void {
       void player.syncVersion;
       void player.status;
       void player.track;
+      // The array is replaced on every edit (shuffle/reorder keep the length), so track it.
+      void player.queue;
       void player.queue.length;
       void player.volume;
       void player.muted;
       void player.duration;
+      void player.repeat;
       void ui.theme;
+      void ui.reducedMotion;
+      void paletteSource?.();
       onChange();
     });
   });
@@ -72,6 +90,12 @@ export function runCommand(command: MiniCommand): void {
       break;
     case 'mute':
       void player.toggleMute();
+      break;
+    case 'repeat':
+      void player.cycleRepeat();
+      break;
+    case 'shuffle':
+      void player.shuffleQueue();
       break;
     case 'theme':
       ui.toggleTheme();

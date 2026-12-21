@@ -15,11 +15,29 @@ import type {
   Backend,
   EventMap,
   EventName,
+  FeedAlbum,
   IpcError,
+  Library,
+  PlayerSnapshot,
   PlayerStatus,
+  PlaylistKind,
+  RepeatMode,
   Track,
   Unlisten,
 } from './ipc';
+import {
+  EMPTY_LIBRARY,
+  addToPlaylist,
+  clearRecent,
+  createPlaylist,
+  deletePlaylist,
+  moveInPlaylist,
+  recordPlay,
+  removeFromPlaylist,
+  renamePlaylist,
+  sanitizeLibrary,
+  setLiked,
+} from './library-ops';
 
 type Handler<K extends EventName> = (payload: EventMap[K]) => void;
 
@@ -120,6 +138,79 @@ function buildResults(query: string, idPrefix = ''): Track[] {
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// ---- Home feed fake data (deterministic: same args -> same result) ----
+
+const ALBUMS: Array<[title: string, artist: string, year: number]> = [
+  ['Harbor Lights', 'Neon Harbor', 2026],
+  ['Quiet Hours, Vol. 2', 'The Quiet Hours', 2026],
+  ['Atlas', 'Little Atlas', 2026],
+  ['Ferry Tales', 'Odessa Lane', 2025],
+  ['Compass Rose', 'Kite & Compass', 2026],
+  ['Long Way North', 'Mara Vell, Theo Ash', 2026],
+  ['Rivers Ahead (Deluxe)', 'Rivers Ahead', 2025],
+  ['Saltwater EP', 'Juno Park', 2026],
+];
+
+/** A song from the fake catalogue, with a stable id derived from `seed`. */
+function feedSong(seed: string, index: number, artistOverride?: string): Track {
+  const h = hash(seed + index);
+  const [title, artists, secs] = SONGS[h % SONGS.length]!;
+  const id = `feed-${h.toString(36)}`;
+  return {
+    id,
+    title: index < SONGS.length ? title : `${title} (${['Remix', 'Live', 'Acoustic', 'Reprise'][h % 4]})`,
+    artists: artistOverride ?? artists,
+    duration_secs: secs + (h % 30),
+    cover_url: coverFor(id),
+    from_youtube: false,
+  };
+}
+
+function feedChartsMock(country: string): Track[] {
+  const out: Track[] = [];
+  for (let i = 0; i < 20; i++) out.push(feedSong(`chart-${country}`, i));
+  return out;
+}
+
+function feedNewReleasesMock(): FeedAlbum[] {
+  return ALBUMS.map(([title, artist, year]) => {
+    const id = `MPREb_mock${hash(title).toString(36)}`;
+    return { id, title, artist, cover_url: coverFor(id), year };
+  });
+}
+
+function feedRadioMock(trackId: string): Track[] {
+  const seen = new Set<string>([trackId]);
+  const out: Track[] = [];
+  for (let i = 0; out.length < 25 && i < 60; i++) {
+    const t = feedSong(`radio-${trackId}`, i);
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    out.push(t);
+  }
+  return out;
+}
+
+function feedAlbumMock(albumId: string): Track[] {
+  const album = ALBUMS.find(([title]) => `MPREb_mock${hash(title).toString(36)}` === albumId);
+  const count = 6 + (hash(albumId) % 7);
+  const out: Track[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = feedSong(`album-${albumId}`, i, album?.[1]);
+    // Album tracks share the album cover.
+    out.push({ ...t, cover_url: coverFor(albumId) });
+  }
+  return out;
+}
+
+/** Magic ids for testing states: an id/country containing "!offline" rejects like a dead network. */
+function feedFailure(arg: string | undefined): void {
+  if (arg && arg.toLowerCase().includes('!offline')) {
+    const error: IpcError = { kind: 'network', message: 'YouTube Music feed: error sending request: connection timed out' };
+    throw error;
+  }
+}
+
 // Original placeholder lyrics for the mock (written for this app).
 const VERSES: string[][] = [
   [
@@ -188,9 +279,44 @@ export function createMockBackend(): Backend {
   let volume = 0.8;
   const queue: Track[] = [];
   const history: Track[] = [];
+  let repeat: RepeatMode = 'off';
   let loadToken = 0;
   let positionTimer: ReturnType<typeof setTimeout> | undefined;
   let levelTimer: ReturnType<typeof setInterval> | undefined;
+
+  // ---- library (mirrors src-tauri/src/library.rs through library-ops) ----
+  const LIBRARY_KEY = 'groove.mock.library';
+  let library: Library = loadMockLibrary();
+  let playlistSeq = 0;
+
+  function loadMockLibrary(): Library {
+    try {
+      const raw = localStorage.getItem(LIBRARY_KEY);
+      if (raw) return sanitizeLibrary(JSON.parse(raw));
+    } catch {
+      /* storage unavailable or corrupt: start empty */
+    }
+    return EMPTY_LIBRARY;
+  }
+
+  /** Applies a library change, persists it, emits `library://changed`, returns a copy. */
+  async function mutateLibrary(fn: (lib: Library) => Library): Promise<Library> {
+    await delay(20);
+    try {
+      library = fn(library);
+    } catch (error) {
+      const err: IpcError = { kind: 'other', message: error instanceof Error ? error.message : String(error) };
+      throw err;
+    }
+    try {
+      localStorage.setItem(LIBRARY_KEY, JSON.stringify(library));
+    } catch {
+      /* ignore */
+    }
+    const copy = structuredClone(library);
+    emit('library://changed', structuredClone(library));
+    return copy;
+  }
 
   function emit<K extends EventName>(event: K, payload: EventMap[K]) {
     const set = handlers.get(event);
@@ -210,6 +336,17 @@ export function createMockBackend(): Backend {
 
   function emitPosition() {
     emit('player://position', { position_secs: currentPosition(), duration_secs: duration });
+  }
+
+  const MAX_HISTORY = 50;
+  function pushHistory(t: Track) {
+    history.push(t);
+    if (history.length > MAX_HISTORY) history.splice(0, history.length - MAX_HISTORY);
+  }
+
+  /** Emitted after EVERY queue/history change so the UI never has to guess. */
+  function emitQueue() {
+    emit('player://queue', { upcoming: [...queue], history: [...history] });
   }
 
   function stopTimers() {
@@ -248,7 +385,10 @@ export function createMockBackend(): Backend {
   async function load(next: Track) {
     const token = ++loadToken;
     stopTimers();
-    if (track && track.id !== next.id) history.push(track);
+    if (track && track.id !== next.id) {
+      pushHistory(track);
+      emitQueue();
+    }
     track = next;
     duration = next.duration_secs ?? 180;
     positionBase = 0;
@@ -273,12 +413,38 @@ export function createMockBackend(): Backend {
     positionAt = performance.now();
     setState('playing');
     startTimers();
+    void mutateLibrary((lib) => recordPlay(lib, next, Date.now()));
   }
 
   async function advance(auto: boolean) {
+    // Repeat only applies when a track reaches its end (auto), not on a manual next().
+    if (auto && track) {
+      if (repeat === 'one') {
+        await load(track);
+        return;
+      }
+      if (repeat === 'all') {
+        if (queue.length === 0) {
+          // Nothing else queued: replay the finished track.
+          await load(track);
+          return;
+        }
+        // Send the finished track to the back of the queue, then advance.
+        const finished = track;
+        const next = queue.shift()!;
+        queue.push(finished);
+        // load() pushes the *previous* track to history; suppress that here because the
+        // finished track is going back into the queue, not into history.
+        track = null;
+        await load(next);
+        emitQueue();
+        return;
+      }
+    }
     const next = queue.shift();
     if (next) {
       await load(next);
+      emitQueue();
     } else if (auto) {
       stopTimers();
       positionBase = duration;
@@ -365,11 +531,87 @@ export function createMockBackend(): Backend {
       if (track) queue.unshift(track);
       track = null; // so load() does not push the current track onto history again
       await load(prev);
+      emitQueue();
     },
 
     async enqueue(next: Track) {
       queue.push(next);
+      emitQueue();
       if (status === 'idle' && !track) await advance(false);
+    },
+
+    async set_queue(tracks: Track[]) {
+      queue.splice(0, queue.length, ...tracks);
+      emitQueue();
+    },
+
+    async set_repeat(mode: RepeatMode) {
+      repeat = mode;
+    },
+
+    async get_state(): Promise<PlayerSnapshot> {
+      return {
+        status,
+        track,
+        message: null,
+        position_secs: currentPosition(),
+        duration_secs: duration,
+        upcoming: [...queue],
+        history: [...history],
+        repeat,
+      };
+    },
+
+    async library_get() {
+      return structuredClone(library);
+    },
+
+    library_set_liked: (t: Track, liked: boolean) => mutateLibrary((lib) => setLiked(lib, t, liked, Date.now())),
+
+    playlist_create: (name: string, tracks: Track[], kind: PlaylistKind = 'user') =>
+      mutateLibrary((lib) =>
+        createPlaylist(lib, `pl-${Date.now().toString(36)}-${++playlistSeq}`, name, tracks, Date.now(), kind),
+      ),
+
+    playlist_rename: (id: string, name: string) => mutateLibrary((lib) => renamePlaylist(lib, id, name, Date.now())),
+
+    playlist_delete: (id: string) => mutateLibrary((lib) => deletePlaylist(lib, id)),
+
+    playlist_add: (id: string, t: Track) => mutateLibrary((lib) => addToPlaylist(lib, id, t, Date.now())),
+
+    playlist_remove: (id: string, trackId: string) =>
+      mutateLibrary((lib) => removeFromPlaylist(lib, id, trackId, Date.now())),
+
+    playlist_move: (id: string, trackId: string, to: number) =>
+      mutateLibrary((lib) => moveInPlaylist(lib, id, trackId, to, Date.now())),
+
+    recent_clear: () => mutateLibrary(clearRecent),
+
+    async open_external(url: string) {
+      if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
+    },
+
+    async feedCharts(country?: string) {
+      await delay(300);
+      feedFailure(country);
+      return feedChartsMock((country ?? 'US').toUpperCase());
+    },
+
+    async feedNewReleases() {
+      await delay(300);
+      return feedNewReleasesMock();
+    },
+
+    async feedRadio(trackId: string) {
+      await delay(350);
+      feedFailure(trackId);
+      return feedRadioMock(trackId);
+    },
+
+    async feedAlbum(albumId: string) {
+      await delay(250);
+      feedFailure(albumId);
+      return feedAlbumMock(albumId);
     },
 
     async get_lyrics(t: Track) {

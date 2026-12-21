@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { COLLAPSED_ROWS, search } from '../../lib/stores/search.svelte';
-  import ErrorNotice from '../ErrorNotice.svelte';
-  import ResultRow from './ResultRow.svelte';
-
+  import { countLabel } from '../../lib/search-view';
   import { player } from '../../lib/stores/player.svelte';
+  import { search } from '../../lib/stores/search.svelte';
+  import ErrorNotice from '../ErrorNotice.svelte';
+  import Icon from '../Icon.svelte';
+  import ResultRow from './ResultRow.svelte';
 
   const SUGGESTIONS = ['low orbit', 'midnight ferry', 'velvet static'];
   /** Magic queries understood by the mock backend (see ipc.mock.ts). */
   const TEST_QUERIES = ['!bot', '!botplay', '!offline', '!empty', '!slow'];
 
-  const songs = $derived(search.showSongs ? (search.expanded ? search.songs : search.songs.slice(0, COLLAPSED_ROWS)) : []);
-  const videos = $derived(search.showVideos ? (search.expanded ? search.videos : search.videos.slice(0, COLLAPSED_ROWS)) : []);
+  const songs = $derived(search.view.songs);
+  const videos = $derived(search.view.videos);
   const hiddenByFilter = $derived(search.results.length > 0 && songs.length === 0 && videos.length === 0);
 </script>
 
@@ -39,8 +40,11 @@
       <div class="empty"><p>Both sections are switched off. Turn on Songs or Videos above.</p></div>
     {/if}
     {#if songs.length > 0}
-      <section aria-labelledby="sec-songs">
-        <h2 class="section pixel" id="sec-songs">Songs · YouTube Music</h2>
+      <section class="sec" aria-labelledby="sec-songs">
+        <h2 class="section" id="sec-songs">
+          <span class="sec-name pixel"><Icon name="note" size={13} stroke={2} />YouTube Music</span>
+          <span class="sec-count">{countLabel(search.songs.length, 'song')}</span>
+        </h2>
         <ul class="list">
           {#each songs as track, i (track.id)}
             <ResultRow {track} index={i} />
@@ -49,8 +53,11 @@
       </section>
     {/if}
     {#if videos.length > 0}
-      <section aria-labelledby="sec-videos">
-        <h2 class="section pixel" id="sec-videos">More from YouTube</h2>
+      <section class="sec" aria-labelledby="sec-videos">
+        <h2 class="section" id="sec-videos">
+          <span class="sec-name pixel"><Icon name="video" size={13} stroke={2} />YouTube</span>
+          <span class="sec-count">{countLabel(search.videos.length, 'video')}</span>
+        </h2>
         <ul class="list">
           {#each videos as track, i (track.id)}
             <ResultRow {track} index={i + songs.length} />
@@ -60,9 +67,9 @@
     {/if}
   {:else}
     <div class="idle">
-      <p class="hint">Start playing your song.</p>
+      <p class="hint">Search a song to line it up on the deck.</p>
       {#if player.backendKind === 'mock'}
-      <p class="mock-note">Mock backend. Try a suggestion, or a test query.</p>
+      <p class="mock-note">Mock backend — try a suggestion, or a test query.</p>
       <div class="chips">
         {#each [...SUGGESTIONS, ...TEST_QUERIES] as s (s)}
           <button
@@ -81,21 +88,43 @@
 
 <style>
   .results {
+    container: results / inline-size;
     display: grid;
-    gap: var(--space-4);
+    gap: var(--space-5);
     align-content: start;
   }
+  /* Each section opens with the same heading bar: source on the left, count on the right,
+     a hairline under it. The gap above is the grid gap, so spacing stays even. */
   .section {
-    margin: 4px 8px 6px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+    padding: 8px;
+    border-top: 1px solid var(--fg);
+    border-bottom: 1px solid var(--line);
     font-size: 11px;
+    font-weight: 400;
     color: var(--fg-muted);
+  }
+  .sec-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--fg);
+  }
+  .sec-count {
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
   }
   .list {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 2px;
   }
   .empty {
     padding: var(--space-4) 8px;

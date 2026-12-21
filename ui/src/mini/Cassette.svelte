@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Track } from '../lib/ipc';
   import { cleanTitle } from '../lib/format';
+  import { coverAt } from '../lib/cover';
   import { reelSpeeds, tapePacks } from '../lib/cassette-math';
 
   interface Props {
@@ -36,7 +37,7 @@
     return t.length > 22 ? `${t.slice(0, 21)}…` : t;
   });
   const artists = $derived.by(() => {
-    const a = track?.artists ?? 'Side A';
+    const a = track?.artists ?? 'Groove/33';
     return a.length > 34 ? `${a.slice(0, 33)}…` : a;
   });
   const counterText = $derived(String(Math.max(0, Math.floor(counter)) % 1000).padStart(3, '0'));
@@ -45,7 +46,7 @@
     void track?.id;
     coverFailed = false;
   });
-  const cover = $derived(track?.cover_url && !coverFailed ? track.cover_url : null);
+  const cover = $derived(track?.cover_url && !coverFailed ? coverAt(track.cover_url, 30) : null);
 
   // ---- motion: transport ramps quickly (a tape motor, not a heavy platter) ----------------
   let hubL: HTMLDivElement | undefined = $state();
@@ -108,7 +109,7 @@
 <div class="cassette" class:running aria-hidden="true">
   <svg class="layer" viewBox="0 0 {VB.w} {VB.h}" focusable="false">
     <defs>
-      <clipPath id="{uid}-cover"><rect x="54" y="74" width="30" height="30" rx="3" /></clipPath>
+      <clipPath id="{uid}-cover"><rect x="54" y="74" width="30" height="30" /></clipPath>
       <linearGradient id="{uid}-shell" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" class="c-shell-top" />
         <stop offset="1" class="c-shell-bottom" />
@@ -116,7 +117,7 @@
     </defs>
 
     <!-- deck window -->
-    <rect class="deck" x="0" y="0" width={VB.w} height={VB.h} rx="14" />
+    <rect class="deck" x="0" y="0" width={VB.w} height={VB.h} rx="2" />
     <!-- accent stripes: three bands swooping in from the left edge -->
     <path class="stripe s1" d="M0 34 H118 L132 20 H320 V26 H135 L121 40 H0 Z" />
     <path class="stripe s2" d="M0 44 H124 L138 30 H320 V35 H141 L127 49 H0 Z" />
@@ -154,7 +155,7 @@
         onerror={() => (coverFailed = true)}
       />
     {:else}
-      <rect x="54" y="74" width="30" height="30" rx="3" class="cover-fallback" />
+      <rect x="54" y="74" width="30" height="30" class="cover-fallback" />
       <circle cx="69" cy="89" r="7" class="cover-fallback-ring" />
     {/if}
     <text x="92" y="86" class="label-title">{title}</text>

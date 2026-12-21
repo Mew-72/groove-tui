@@ -1,8 +1,13 @@
 <script lang="ts">
   import { search } from '../../lib/stores/search.svelte';
+  import { shortcutsHelp } from '../../lib/stores/shortcuts-help.svelte';
   import Icon from '../Icon.svelte';
 
-  let { input = $bindable() }: { input?: HTMLInputElement } = $props();
+  let {
+    input = $bindable(),
+    help = true,
+    placeholder = 'Search a song…',
+  }: { input?: HTMLInputElement; help?: boolean; placeholder?: string } = $props();
   const fieldId = $props.id();
 
   function submit(e: SubmitEvent) {
@@ -10,38 +15,59 @@
     void search.run();
   }
 
+  // The X is the one way to clear: it empties the field and the results together.
+  const clearable = $derived(search.query.length > 0 || search.status !== 'idle');
+
+  function clear() {
+    search.clear();
+    input?.focus();
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      if (search.query) search.query = '';
+      if (clearable) search.clear();
       else input?.blur();
       e.stopPropagation();
     }
   }
 </script>
 
-<form class="field" class:filled={search.query.length > 0} role="search" onsubmit={submit}>
+<form class="field" class:filled={clearable} role="search" onsubmit={submit}>
   <label class="sr-only" for={fieldId}>Search songs and videos</label>
   <input
     id={fieldId}
     bind:this={input}
     bind:value={search.query}
     type="search"
-    placeholder="Search a song…"
+    {placeholder}
     autocomplete="off"
     spellcheck="false"
     enterkeyhint="search"
     onkeydown={onKeyDown}
   />
-  <button type="button" class="clear" aria-label="Clear search" tabindex={search.query ? 0 : -1} onclick={() => { search.query = ''; input?.focus(); }}>
+  <button
+    type="button"
+    class="clear"
+    aria-label="Clear search and results"
+    title="Clear search (Esc)"
+    tabindex={clearable ? 0 : -1}
+    aria-hidden={!clearable}
+    onclick={clear}
+  >
     <Icon name="close" size={20} />
   </button>
-  <button type="submit" class="go" aria-label="Search" disabled={search.status === 'loading'}>
+  <button type="submit" class="go" aria-label="Search" title="Search" disabled={search.status === 'loading'}>
     <span class="go-icon" class:busy={search.status === 'loading'}><Icon name="search" size={24} stroke={2} /></span>
   </button>
   <span class="underline" aria-hidden="true"></span>
   <span class="underline active" aria-hidden="true"></span>
 </form>
-<p class="help">Press <kbd>Enter</kbd> to search · <kbd>/</kbd> to jump here</p>
+{#if help}
+  <p class="help">
+    Press <kbd>Enter</kbd> to search · <kbd>/</kbd> to jump here · <kbd>Esc</kbd> to clear ·
+    <button type="button" class="help-link" onclick={() => shortcutsHelp.show()}><kbd>?</kbd> all shortcuts</button>
+  </p>
+{/if}
 
 <style>
   .field {
@@ -53,11 +79,11 @@
   input {
     flex: 1;
     min-width: 0;
-    height: 64px;
+    height: var(--field-h, 56px);
     padding: 0;
     border: 0;
     background: transparent;
-    font-size: clamp(30px, 3.4vw, 46px);
+    font-size: var(--field-size, clamp(24px, 2.6vw, 38px));
     font-weight: 500;
     letter-spacing: var(--tracking-tight);
     color: var(--fg);
@@ -98,11 +124,13 @@
     background: var(--fg);
     color: var(--bg);
   }
-  .go:hover:not(:disabled) {
-    transform: scale(1.06) rotate(-8deg);
+  @media (hover: hover) and (pointer: fine) {
+    .go:hover:not(:disabled) {
+      transform: translateY(-1px) rotate(-8deg);
+    }
   }
   .go:active:not(:disabled) {
-    transform: scale(0.92);
+    transform: translateY(1px) scale(0.985);
   }
   .clear:focus-visible,
   .go:focus-visible {
@@ -115,12 +143,14 @@
     position: absolute;
     left: 0;
     right: 0;
-    bottom: -2px;
-    height: 2px;
-    background: var(--line);
+    bottom: -1px;
+    height: 1px;
+    background: var(--line-strong);
     pointer-events: none;
   }
   .underline.active {
+    height: 2px;
+    bottom: -2px;
     background: var(--fg);
     transform: scaleX(0);
     transform-origin: 0 50%;
@@ -133,6 +163,18 @@
     margin: 8px 0 0;
     font-size: 12px;
     color: var(--fg-faint);
+  }
+  .help-link {
+    display: inline;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+  }
+  .help-link:hover {
+    color: var(--fg);
   }
   kbd {
     font-family: inherit;

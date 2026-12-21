@@ -4,6 +4,7 @@
   import ErrorNotice from '../ErrorNotice.svelte';
   import Icon from '../Icon.svelte';
   import SyncedLyrics from './SyncedLyrics.svelte';
+  import LyricsTiming from './LyricsTiming.svelte';
 
   const l = $derived(lyricsStore.lyrics);
 </script>
@@ -41,7 +42,17 @@
     </div>
   {/if}
   {#if l?.source && lyricsStore.status === 'ready'}
-    <p class="credit">Lyrics · {l.source}</p>
+    <p class="credit">
+      Lyrics from {l.source}
+      {#if l.kind === 'synced'}
+        <span class="dot" aria-hidden="true">&middot;</span>
+        <LyricsTiming
+          value={lyricsStore.trackOffsetMs}
+          onchange={(ms) => lyricsStore.setTrackOffset(ms)}
+          label="Timing for this song"
+        />
+      {/if}
+    </p>
   {/if}
 </section>
 
@@ -58,73 +69,88 @@
     min-height: 0;
     animation: in var(--dur-3) var(--ease-out) both;
   }
+  :global([data-motion='reduced']) .fill {
+    animation: none;
+  }
   .state {
-    margin: auto 0;
+    margin: auto;
     max-width: 420px;
-    color: var(--fg-muted);
+    text-align: center;
+    color: var(--np-fg-muted);
     animation: in var(--dur-3) var(--ease-out) both;
+  }
+  :global([data-motion='reduced']) .state {
+    animation: none;
   }
   .state p {
     margin: 0 0 6px;
   }
   .big {
     color: var(--fg);
-    font-size: clamp(22px, 6.4cqi, 32px);
-    font-weight: 700;
-    letter-spacing: -0.03em;
+    font-size: clamp(18px, 4.4cqi, 24px);
+    font-weight: 650;
+    letter-spacing: -0.02em;
     line-height: 1.15;
   }
   .ico {
     display: inline-block;
     margin-bottom: 10px;
-    color: var(--fg-faint);
+    color: var(--np-fg-faint);
   }
   .skeleton {
     display: grid;
+    justify-items: center;
     gap: 18px;
-    padding-top: 12%;
+    padding-top: 18%;
   }
   .skeleton span {
-    height: 26px;
-    border-radius: 8px;
+    height: 22px;
+    border-radius: var(--radius-thumb);
     background: var(--skeleton);
     animation: pulse 1.3s ease-in-out infinite;
     animation-delay: calc(var(--i) * 110ms);
+  }
+  :global([data-motion='reduced']) .skeleton span {
+    animation: none;
   }
   .static {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: 8px;
+    padding: 0 8px 12%;
+    text-align: center;
     mask-image: linear-gradient(180deg, #000 85%, transparent);
   }
   .note {
-    margin: 0 0 14px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: var(--tracking-caps);
-    text-transform: uppercase;
-    color: var(--fg-faint);
+    margin: 0 0 var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--np-fg-muted);
   }
   .s-line {
     margin: 0 0 6px;
-    font-size: clamp(18px, 5cqi, 26px);
-    font-weight: 650;
-    letter-spacing: -0.025em;
-    line-height: 1.3;
+    font-size: calc(var(--lyric-size, clamp(20px, 7cqi, 36px)) * 0.8);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.4;
+    text-wrap: balance;
     color: var(--lyric-sung);
   }
   .s-gap {
     display: block;
-    height: 18px;
+    height: 16px;
   }
   /* In the flow, under the lyrics, so it never covers a line. */
   .credit {
     flex: none;
-    align-self: flex-end;
-    margin: 6px 0 10px;
-    font-size: 10.5px;
-    color: var(--fg-faint);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 8px;
+    text-align: center;
+    margin: var(--space-2) 0 2px;
+    font-size: var(--text-xs);
+    color: var(--np-fg-muted);
   }
   @keyframes in {
     from {

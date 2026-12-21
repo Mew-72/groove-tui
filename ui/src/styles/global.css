@@ -12,8 +12,8 @@ body {
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.4;
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   font-optical-sizing: auto;
@@ -24,9 +24,53 @@ body {
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
   color: inherit;
+}
+
+/*
+ * Shared corner radii by role. Element selectors have the lowest specificity, so a
+ * component's own class still wins where it needs a different shape.
+ */
+input:not([type='range'], [type='checkbox'], [type='radio']),
+select,
+textarea {
+  border-radius: var(--radius-input);
+}
+dialog {
+  border-radius: var(--radius-dialog);
+}
+.card {
+  border-radius: var(--radius-card);
+}
+
+/*
+ * Paper look defaults. The hairline and ring colours are declared on .app (where artPalette
+ * writes --art-*), so they follow the live cover palette. Zero-specificity :where() keeps every
+ * component's own border / background in charge.
+ */
+.app {
+  --hairline: color-mix(in oklab, var(--art-ink) 14%, transparent);
+  --hairline-strong: color-mix(in oklab, var(--art-ink) 34%, transparent);
+  --focus: var(--art-ink);
+}
+:where(input:not([type='range'], [type='checkbox'], [type='radio'], [type='color']), select, textarea) {
+  border: 1px solid var(--hairline-strong, var(--line-strong));
+  background-color: transparent;
+}
+:where(dialog) {
+  border: 1px solid var(--hairline-strong, var(--line-strong));
+  background-color: var(--art-paper);
+  color: var(--art-ink);
+}
+:where(dialog)::backdrop {
+  background: color-mix(in oklab, var(--art-ink) 42%, transparent);
+}
+:where(.card) {
+  border-color: var(--hairline, var(--line));
 }
 
 button {
@@ -48,10 +92,27 @@ img {
   outline: none;
 }
 
+/*
+ * One visible keyboard ring for every interactive element. Components may tune
+ * outline-offset (e.g. negative inside clipped lists); a component that removes the outline
+ * must draw its own focus indicator (the search field's underline does).
+ */
 :focus-visible {
   outline: var(--focus-width) solid var(--focus);
-  outline-offset: 3px;
+  outline-offset: var(--focus-offset);
+}
+/* Zero-specificity rounding so unstyled targets (links, text buttons) get a soft ring. */
+:where(:focus-visible) {
   border-radius: var(--radius-xs);
+}
+/* Text fields show the ring flush with their own border. */
+:where(input, select, textarea):focus-visible {
+  outline-offset: 0;
+}
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 ::selection {
@@ -79,7 +140,7 @@ img {
 }
 
 .caps {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
@@ -106,18 +167,41 @@ img {
   }
 }
 
+/*
+ * Reduced motion. `data-motion` on <html> is set by the ui store from the OS preference and
+ * the in-app toggle (groove.motion). The media query covers the first paint before JS runs,
+ * unless the user explicitly chose full motion in the app.
+ */
+/* Anything inside [data-motion-free] (the startup splash and the nav menu) keeps its animation. */
+:root[data-motion='reduced'] *:not([data-motion-free]):not([data-motion-free] *),
+:root[data-motion='reduced'] *:not([data-motion-free]):not([data-motion-free] *)::before,
+:root[data-motion='reduced'] *:not([data-motion-free]):not([data-motion-free] *)::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 1ms !important;
+  transition-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+:root[data-motion='reduced']::view-transition-old(root),
+:root[data-motion='reduced']::view-transition-new(root) {
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  :root:not([data-motion='full']) *:not([data-motion-free]):not([data-motion-free] *),
+  :root:not([data-motion='full']) *:not([data-motion-free]):not([data-motion-free] *)::before,
+  :root:not([data-motion='full']) *:not([data-motion-free]):not([data-motion-free] *)::after {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none !important;
+}
+
+/* Small laptop screens (e.g. 1366x768 at 125%): tighten shared spacing roles. */
+@media (max-height: 720px), (max-width: 1100px) {
+  :root {
+    --pad-dialog: var(--space-4);
+    --gap-section: var(--space-4);
   }
 }
