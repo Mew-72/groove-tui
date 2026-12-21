@@ -88,6 +88,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
     // Normal mode global bindings.
     match key.code {
+        KeyCode::Char('X' | 'L') => {
+            if key.code == KeyCode::Char('X') {
+                app.fade_ms = (app.fade_ms + 500) % 2000;
+            } else {
+                app.normalize = !app.normalize;
+            }
+            app.engine.audio_options(app.fade_ms, app.normalize);
+            let mode = if app.fade_ms == 0 { "Gapless".to_owned() }
+                else { format!("Crossfade {} ms", app.fade_ms) };
+            let level = if app.normalize { "on" } else { "off" };
+            app.set_toast(format!("{mode} · Leveling {level}"), false);
+            return;
+        }
         KeyCode::Char('T') => {
             let name = super::theme::cycle();
             app.set_toast(format!("Theme · {name}"), false);

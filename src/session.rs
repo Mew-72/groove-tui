@@ -9,6 +9,10 @@ pub struct Session {
     pub volume: f32,
     pub repeat: RepeatMode,
     pub shuffle: bool,
+    #[serde(default)]
+    pub fade_ms: u64,
+    #[serde(default)]
+    pub normalize: bool,
 }
 impl Session {
     pub fn read() -> Option<Self> {
@@ -33,6 +37,8 @@ fn round_trip_session() {
         volume: 0.35,
         repeat: RepeatMode::All,
         shuffle: true,
+        fade_ms: 500,
+        normalize: true,
     };
     let copy: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
     assert_eq!(

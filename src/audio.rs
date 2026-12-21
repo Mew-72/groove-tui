@@ -112,18 +112,7 @@ impl AudioEngine {
             (config.sample_rate.0, config.channels as usize)
         };
 
-        let capacity_frames = (output_rate as usize * 2).max(8192);
-        let shared = Arc::new(Shared {
-            ring: Mutex::new(Ring::new(capacity_frames)),
-            volume: AtomicU32::new(8000),
-            target_gain: AtomicU32::new(10_000),
-            level: AtomicU32::new(0),
-            frames_played: AtomicU64::new(0),
-            latency_us: AtomicU64::new(0),
-            paused: AtomicBool::new(false),
-            capacity_frames,
-        });
-
+        let shared = Self::shared(output_rate);
         let (tx, rx) = mpsc::channel::<Control>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
@@ -139,6 +128,32 @@ impl AudioEngine {
         }
 
         Ok(Self { shared, output_rate, output_channels, control: tx })
+    }
+
+    fn shared(output_rate: u32) -> Arc<Shared> {
+        let capacity_frames = (output_rate as usize * 2).max(8192);
+        Arc::new(Shared {
+            ring: Mutex::new(Ring::new(capacity_frames)),
+            volume: AtomicU32::new(8000),
+            target_gain: AtomicU32::new(10_000),
+            level: AtomicU32::new(0),
+            frames_played: AtomicU64::new(0),
+            latency_us: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            capacity_frames,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offline() -> Self {
+        let (control, _) = mpsc::channel();
+        Self { shared: Self::shared(48000), output_rate: 48000, output_channels: 2, control }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_samples(&self, count: usize) -> Vec<f32> {
+        let mut ring = self.shared.ring.lock().unwrap();
+        (0..count).map_while(|_| ring.pop()).collect()
     }
 
     pub fn output_rate(&self) -> u32 {
@@ -203,6 +218,19 @@ impl AudioEngine {
     pub fn push(&self, samples: &[f32]) -> usize {
         self.shared.ring.lock().map(|mut r| r.push(samples)).unwrap_or(0)
     }
+    /// Blend into the unplayed tail, then append the rest before releasing the callback.
+    /// Return samples consumed from the new track and the outgoing lead in frames.
+    pub fn join(&self, samples: &[f32], fade_frames: usize) -> (usize, usize) {
+        let mut ring = self.shared.ring.lock().unwrap();
+        let overlap = (fade_frames * 2).min(ring.len).min(samples.len());
+        let lead = ring.len - overlap;
+        let start = (ring.head + lead) % ring.capacity();
+        crate::transition::blend(&mut ring.buf, start, &samples[..overlap]);
+        let written = ring.push(&samples[overlap..]);
+        self.shared.frames_played.store(0, Ordering::Relaxed);
+        (overlap + written, lead / 2)
+    }
+
     pub fn flush(&self) {
         if let Ok(mut r) = self.shared.ring.lock() {
             r.clear();
