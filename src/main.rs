@@ -1,17 +1,28 @@
-use anyhow::{bail, Context, Result};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use eframe::egui;
-use rustypipe::client::RustyPipe;
-use rustypipe::model::VideoItem;
-use std::io::{Cursor, ErrorKind};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex, OnceLock,
+//! Groove terminal music player binary.
+//!
+//! Supports headless diagnostic modes (`--smoke`, `--smoke-engine`, `--probe`) and launches
+//! the `ratatui` + `crossterm` TUI by default.
+
+#[cfg(windows)]
+mod smtc;
+mod tui;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyEventKind};
+use groove_lib::library::LibraryStore;
+use groove_lib::lyrics;
+use groove_lib::paths;
+use groove_lib::player::{Emitter, PlayerEngine};
+use groove_lib::source::StreamSource;
+use groove_lib::types::{
+    LevelEvent, PlayerErrorEvent, PlayerStateEvent, PlayerStatus, PositionEvent, QueueEvent, Track,
 };
-use std::{thread, time::Duration};
-use symphonia::core::audio::SampleBuffer;
+use groove_lib::ytdlp;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
@@ -19,890 +30,480 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-// How many results a search returns.
-const SEARCH_RESULT_COUNT: usize = 8;
-// googlevideo serves audio in ranged chunks; 4 MB keeps progress updates frequent.
-const DOWNLOAD_CHUNK: u64 = 4 * 1024 * 1024;
+use tui::{App, AppEvent};
 
-type SharedStatus = Arc<Mutex<String>>;
-
-fn set_status(status: &SharedStatus, message: impl Into<String>) {
-    if let Ok(mut current) = status.lock() {
-        *current = message.into();
-    }
+#[derive(Default)]
+struct EmitterShared {
+    last_recorded_id: Option<String>,
+    #[cfg(windows)]
+    last_status: Option<PlayerStatus>,
+    #[cfg(windows)]
+    last_position_secs: f64,
+    #[cfg(windows)]
+    smtc: Option<smtc::SmtcHandle>,
 }
 
-#[derive(Clone, Debug)]
-struct Track {
-    id: String,
-    title: String,
-    channel: String,
-    duration_secs: Option<u32>,
-    /// true for results from regular YouTube search, false for YouTube Music songs
-    from_youtube: bool,
+/// Bridges `PlayerEngine` callbacks into the TUI `mpsc` channel, records plays into the
+/// library off-thread, and forwards state/position updates to Windows SMTC when enabled.
+struct ChannelEmitter {
+    tx: Sender<AppEvent>,
+    library: Arc<LibraryStore>,
+    shared: Arc<Mutex<EmitterShared>>,
 }
 
-impl Track {
-    fn duration_label(&self) -> String {
-        match self.duration_secs {
-            Some(total) => format!("{}:{:02}", total / 60, total % 60),
-            None => "--:--".to_owned(),
-        }
-    }
-}
+impl Emitter for ChannelEmitter {
+    fn state(&self, e: &PlayerStateEvent) {
+        let mut record_track: Option<Track> = None;
+        #[cfg(windows)]
+        let smtc_update: Option<(smtc::SmtcHandle, f64)>;
 
-struct MusicTestApp {
-    query: String,
-    status: SharedStatus,
-    results: Arc<Mutex<Vec<Track>>>,
-    now_playing: Arc<Mutex<Option<Track>>>,
-    searching: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-}
-
-impl Default for MusicTestApp {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            status: Arc::new(Mutex::new("Type a song name and press Search.".to_owned())),
-            results: Arc::new(Mutex::new(Vec::new())),
-            now_playing: Arc::new(Mutex::new(None)),
-            searching: Arc::new(AtomicBool::new(false)),
-            running: Arc::new(AtomicBool::new(false)),
-            stop: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-impl MusicTestApp {
-    fn start_search(&self) {
-        let query = self.query.trim().to_owned();
-        if query.is_empty() || self.searching.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let status = Arc::clone(&self.status);
-        let results = Arc::clone(&self.results);
-        let searching = Arc::clone(&self.searching);
-        set_status(&status, format!("Searching for “{query}”…"));
-
-        thread::spawn(move || {
-            match search_tracks(&query) {
-                Ok(found) if found.is_empty() => {
-                    set_status(&status, "No results.");
-                    if let Ok(mut list) = results.lock() {
-                        list.clear();
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            #[cfg(windows)]
+            {
+                guard.last_status = Some(e.status);
+            }
+            if e.status == PlayerStatus::Playing {
+                if let Some(track) = &e.track {
+                    if guard.last_recorded_id.as_deref() != Some(track.id.as_str()) {
+                        guard.last_recorded_id = Some(track.id.clone());
+                        record_track = Some(track.clone());
                     }
                 }
-                Ok(found) => {
-                    let videos = found.iter().filter(|track| track.from_youtube).count();
-                    set_status(
-                        &status,
-                        format!(
-                            "Found {} songs and {} YouTube videos. Click one to play.",
-                            found.len() - videos,
-                            videos
-                        ),
-                    );
-                    if let Ok(mut list) = results.lock() {
-                        *list = found;
-                    }
-                }
-                Err(error) => set_status(&status, format!("Search failed: {error:#}")),
             }
-            searching.store(false, Ordering::Release);
-        });
-    }
-
-    fn start_playback(&self, track: Track) {
-        if self.running.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.stop.store(false, Ordering::Release);
-        if let Ok(mut current) = self.now_playing.lock() {
-            *current = Some(track.clone());
+            #[cfg(windows)]
+            {
+                smtc_update = guard
+                    .smtc
+                    .as_ref()
+                    .map(|h| (h.clone(), guard.last_position_secs));
+            }
         }
 
-        let status = Arc::clone(&self.status);
-        let running = Arc::clone(&self.running);
-        let stop = Arc::clone(&self.stop);
-        thread::spawn(move || {
-            if let Err(error) = play_track(&track, &status, &stop) {
-                set_status(&status, format!("Error: {error:#}"));
-            }
-            running.store(false, Ordering::Release);
-        });
-    }
-}
-
-impl eframe::App for MusicTestApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(egui::Visuals::dark());
-        let status_text = self
-            .status
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_else(|_| "Status unavailable".to_owned());
-        let results = self.results.lock().map(|list| list.clone()).unwrap_or_default();
-        let now_playing = self.now_playing.lock().ok().and_then(|current| current.clone());
-        let is_running = self.running.load(Ordering::Relaxed);
-        let is_searching = self.searching.load(Ordering::Relaxed);
-
-        let mut search_requested = false;
-        let mut track_to_play: Option<Track> = None;
-        let mut stop_requested = false;
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(15, 17, 24))
-                    .inner_margin(egui::Margin::same(18)),
-            )
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("RUST AUDIO LAB")
-                        .size(12.0)
-                        .strong()
-                        .color(egui::Color32::from_rgb(145, 155, 180)),
-                );
-                ui.add_space(10.0);
-
-                // Search row
-                ui.horizontal(|ui| {
-                    let search_box = ui.add_sized(
-                        [ui.available_width() - 100.0, 32.0],
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Search for a song or artist…"),
-                    );
-                    let enter_pressed =
-                        search_box.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    let search_button = egui::Button::new(
-                        egui::RichText::new(if is_searching { "Searching…" } else { "Search" }).strong(),
-                    )
-                    .fill(egui::Color32::from_rgb(124, 92, 255))
-                    .min_size(egui::vec2(90.0, 32.0));
-                    if (ui.add_enabled(!is_searching, search_button).clicked() || enter_pressed)
-                        && !is_searching
-                    {
-                        search_requested = true;
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // Now playing + stop
-                ui.horizontal(|ui| {
-                    if let (Some(track), true) = (&now_playing, is_running) {
-                        ui.label(
-                            egui::RichText::new(format!("♪ {}", track.title))
-                                .size(14.0)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        );
-                        if ui.button("■ Stop").clicked() {
-                            stop_requested = true;
-                        }
-                    } else {
-                        ui.label(
-                            egui::RichText::new("Nothing playing")
-                                .size(14.0)
-                                .color(egui::Color32::from_rgb(120, 128, 148)),
-                        );
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new(status_text)
-                        .size(12.0)
-                        .color(egui::Color32::from_rgb(175, 181, 198)),
-                );
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                // Results
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let mut last_section: Option<bool> = None;
-                    for track in &results {
-                        if last_section != Some(track.from_youtube) {
-                            last_section = Some(track.from_youtube);
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(if track.from_youtube {
-                                    "MORE FROM YOUTUBE"
-                                } else {
-                                    "SONGS · YOUTUBE MUSIC"
-                                })
-                                .size(11.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(145, 155, 180)),
-                            );
-                            ui.add_space(2.0);
-                        }
-                        let details = if track.channel.is_empty() {
-                            track.duration_label()
-                        } else {
-                            format!("{}  ·  {}", track.channel, track.duration_label())
-                        };
-                        let label = format!("{}\n{}", track.title, details);
-                        let row = egui::Button::new(egui::RichText::new(label).size(13.0))
-                            .min_size(egui::vec2(ui.available_width(), 44.0))
-                            .fill(egui::Color32::from_rgb(27, 30, 42));
-                        if ui.add_enabled(!is_running, row).clicked() {
-                            track_to_play = Some(track.clone());
-                        }
-                    }
-                });
+        if let Some(track) = record_track {
+            let library = Arc::clone(&self.library);
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let updated = library.record_play(&track);
+                let _ = tx.send(AppEvent::Library(updated));
             });
-
-        if search_requested {
-            self.start_search();
-        }
-        if stop_requested {
-            self.stop.store(true, Ordering::Release);
-            set_status(&self.status, "Stopping…");
-        }
-        if let Some(track) = track_to_play {
-            self.start_playback(track);
         }
 
-        // Refresh the status label while worker threads are doing network/audio work.
-        ctx.request_repaint_after(Duration::from_millis(200));
+        #[cfg(windows)]
+        if let Some((handle, pos)) = smtc_update {
+            handle.update(e.track.as_ref(), e.status, pos);
+        }
+
+        let _ = self.tx.send(AppEvent::State(e.clone()));
+    }
+
+    fn position(&self, e: &PositionEvent) {
+        #[cfg(windows)]
+        {
+            let smtc_update = {
+                let mut guard = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+                guard.last_position_secs = e.position_secs;
+                guard
+                    .smtc
+                    .as_ref()
+                    .zip(guard.last_status)
+                    .map(|(h, st)| (h.clone(), st))
+            };
+            if let Some((handle, status)) = smtc_update {
+                handle.update_position(status, e.position_secs);
+            }
+        }
+
+        let _ = self.tx.send(AppEvent::Position(*e));
+    }
+
+    fn level(&self, _e: &LevelEvent) {
+        // Sampled on demand via `engine.level()` during redraws to keep idle CPU at 0%.
+    }
+
+    fn error(&self, e: &PlayerErrorEvent) {
+        let _ = self.tx.send(AppEvent::Error(e.clone()));
+    }
+
+    fn queue(&self, e: &QueueEvent) {
+        let _ = self.tx.send(AppEvent::Queue(e.clone()));
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([640.0, 560.0])
-            .with_min_inner_size([480.0, 400.0]),
-        ..Default::default()
+fn main() {
+    groove_lib::updater::cleanup_old_binary();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "--update" => {
+                if let Err(err) = groove_lib::updater::run_update() {
+                    eprintln!("update failed: {err:#}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--version" | "-V" => {
+                println!("groove {}", groove_lib::updater::CURRENT_VERSION);
+                return;
+            }
+            "--smoke" => {
+                let query = args[2..].join(" ");
+                let code = run_smoke(&query);
+                std::process::exit(code);
+            }
+            "--smoke-engine" => {
+                let query = args[2..].join(" ");
+                let code = run_smoke_engine(&query);
+                std::process::exit(code);
+            }
+            "--probe" => {
+                let query = args[2..].join(" ");
+                let code = run_probe(&query);
+                std::process::exit(code);
+            }
+            "--help" | "-h" => {
+                print_usage();
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    if let Err(err) = run_tui() {
+        eprintln!("groove: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+fn print_usage() {
+    println!("Groove v{} — terminal music player", groove_lib::updater::CURRENT_VERSION);
+    println!();
+    println!("Usage:");
+    println!("  groove                      Launch the TUI");
+    println!("  groove --update             Update Groove to the latest GitHub Release");
+    println!("  groove --version, -V        Print the current version");
+    println!("  groove --smoke <query>      Headless search -> URL -> 3s Symphonia decode test");
+    println!("  groove --smoke-engine <q>   Headless muted PlayerEngine lifecycle test");
+    println!("  groove --probe <query>      Print search JSON and lyrics lookup probe");
+}
+
+fn run_tui() -> anyhow::Result<()> {
+    let library = Arc::new(LibraryStore::open(paths::data_dir().join("library.json")));
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+
+    let status_tx = tx.clone();
+    ytdlp::set_status_callback(Arc::new(move |msg| {
+        let _ = status_tx.send(AppEvent::Status(msg));
+    }));
+    ytdlp::spawn_self_update();
+
+    let emitter_shared = Arc::new(Mutex::new(EmitterShared::default()));
+
+    let emitter = Arc::new(ChannelEmitter {
+        tx: tx.clone(),
+        library: Arc::clone(&library),
+        shared: Arc::clone(&emitter_shared),
+    });
+
+    let engine = match PlayerEngine::new(emitter) {
+        Ok(engine) => engine,
+        Err(err) => {
+            eprintln!("Could not initialize audio playback: {err:#}");
+            eprintln!("Check that an audio output device is available and try again.");
+            return Err(err);
+        }
     };
 
-    eframe::run_native(
-        "Rust Audio Lab",
-        options,
-        Box::new(|_creation_context| Ok(Box::new(MusicTestApp::default()))),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// yt-dlp integration: used only for searching and for resolving a stream URL.
-// Downloading, decoding and playback are done by this program.
-// ---------------------------------------------------------------------------
-
-/// Folder that contains `yt-dlp.exe` (and `deno.exe`, which yt-dlp needs for YouTube's
-/// signature scripts). Looks at `./tools`, next to the exe, and the project root of a cargo build.
-fn tools_dir() -> Option<PathBuf> {
-    let mut candidates = vec![PathBuf::from("tools")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("tools"));
-            candidates.push(dir.join("..").join("..").join("tools"));
-        }
-    }
-    candidates
-        .into_iter()
-        .find(|dir| dir.join("yt-dlp.exe").is_file())
-        .and_then(|dir| dir.canonicalize().ok())
-}
-
-/// Builds a yt-dlp command (bundled copy if present, otherwise whatever is on PATH).
-fn ytdlp_command() -> Command {
-    let tools = tools_dir();
-    let mut command = match &tools {
-        Some(dir) => Command::new(dir.join("yt-dlp.exe")),
-        None => Command::new("yt-dlp"),
-    };
-
-    // Make the bundled Deno visible to yt-dlp.
-    if let Some(dir) = &tools {
-        let mut paths = vec![dir.clone()];
-        if let Some(existing) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&existing));
-        }
-        if let Ok(joined) = std::env::join_paths(paths) {
-            command.env("PATH", joined);
-        }
-    }
-
-    command.stdin(Stdio::null());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-    }
-    command
-}
-
-/// Runs a prepared yt-dlp command and returns stdout, or a readable error from stderr.
-fn run_ytdlp(mut command: Command, what: &str) -> Result<String> {
-    let output = command.output().with_context(|| {
-        format!("Could not start yt-dlp for {what}. Put yt-dlp.exe and deno.exe in the `tools` folder.")
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("unknown error");
-        bail!("yt-dlp failed during {what}: {detail}");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Searches YouTube Music songs and regular YouTube videos at the same time with RustyPipe.
-/// Songs come first. Videos whose id is already in the song list are dropped, so tracks that
-/// exist only on YouTube (official audio uploads, lyric videos, ...) still show up below.
-fn search_tracks(query: &str) -> Result<Vec<Track>> {
-    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    static RUSTYPIPE: OnceLock<RustyPipe> = OnceLock::new();
-
-    let runtime = RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("could not create the Tokio runtime")
-    });
-    let rustypipe = RUSTYPIPE.get_or_init(RustyPipe::new);
-
-    let music_query = rustypipe.query();
-    let video_query = rustypipe.query();
-    let (songs, videos) = runtime.block_on(async {
-        tokio::join!(
-            music_query.music_search_tracks(query),
-            video_query.search::<VideoItem, _>(query)
-        )
-    });
-
-    let mut tracks = Vec::new();
-    let mut errors = Vec::new();
-
-    match songs {
-        Ok(result) => {
-            for song in result.items.items.into_iter().take(SEARCH_RESULT_COUNT) {
-                tracks.push(Track {
-                    id: song.id,
-                    title: song.name,
-                    channel: song
-                        .artists
-                        .iter()
-                        .map(|artist| artist.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    duration_secs: song.duration,
-                    from_youtube: false,
-                });
-            }
-        }
-        Err(error) => errors.push(format!("YouTube Music search: {error}")),
-    }
-
-    match videos {
-        Ok(result) => {
-            let song_count = tracks.len();
-            for video in result.items.items.into_iter().take(SEARCH_RESULT_COUNT) {
-                if tracks[..song_count].iter().any(|song| song.id == video.id) {
-                    continue;
-                }
-                tracks.push(Track {
-                    id: video.id,
-                    title: video.name,
-                    channel: video.channel.map(|channel| channel.name).unwrap_or_default(),
-                    duration_secs: video.duration,
-                    from_youtube: true,
-                });
-            }
-        }
-        Err(error) => errors.push(format!("YouTube search: {error}")),
-    }
-
-    if tracks.is_empty() && !errors.is_empty() {
-        bail!("{}", errors.join("; "));
-    }
-    Ok(tracks)
-}
-
-/// Where yt-dlp should take YouTube cookies from (used when YouTube asks "confirm you're not a bot").
-#[derive(Clone, Debug)]
-enum CookieSource {
-    None,
-    File(PathBuf),
-    Browser(&'static str),
-}
-
-/// Cookie sources to try, in order: no cookies (or `tools/cookies.txt` if present), then any
-/// installed browsers. Firefox first: Chrome-family browsers often cannot be read on Windows.
-fn cookie_sources() -> Vec<CookieSource> {
-    let mut sources = Vec::new();
-
-    match tools_dir().map(|dir| dir.join("cookies.txt")).filter(|path| path.is_file()) {
-        Some(path) => sources.push(CookieSource::File(path)),
-        None => sources.push(CookieSource::None),
-    }
-
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
-    let browsers: [(&'static str, Option<PathBuf>); 4] = [
-        ("firefox", roaming.map(|dir| dir.join("Mozilla").join("Firefox").join("Profiles"))),
-        ("edge", local.clone().map(|dir| dir.join("Microsoft").join("Edge").join("User Data"))),
-        ("chrome", local.clone().map(|dir| dir.join("Google").join("Chrome").join("User Data"))),
-        ("brave", local.map(|dir| dir.join("BraveSoftware").join("Brave-Browser").join("User Data"))),
-    ];
-    for (name, dir) in browsers {
-        if dir.map(|dir| dir.is_dir()).unwrap_or(false) {
-            sources.push(CookieSource::Browser(name));
-        }
-    }
-    sources
-}
-
-/// Asks yt-dlp for the direct (signed) audio URL. No audio is downloaded by yt-dlp.
-fn resolve_stream_url(video_id: &str) -> Result<String> {
-    let mut failures: Vec<String> = Vec::new();
-
-    for source in cookie_sources() {
-        let mut command = ytdlp_command();
-        command
-            .args(["-g", "-f", "140/bestaudio[ext=m4a]/bestaudio"])
-            .args(["--no-playlist", "--no-warnings", "--socket-timeout", "10"]);
-        match &source {
-            CookieSource::None => {}
-            CookieSource::File(path) => {
-                command.arg("--cookies").arg(path);
-            }
-            CookieSource::Browser(name) => {
-                command.arg("--cookies-from-browser").arg(name);
-            }
-        }
-        command.arg(format!("https://www.youtube.com/watch?v={video_id}"));
-
-        match run_ytdlp(command, "stream URL lookup") {
-            Ok(stdout) => {
-                if let Some(url) = stdout.lines().map(str::trim).find(|line| line.starts_with("http")) {
-                    return Ok(url.to_owned());
-                }
-                failures.push(format!("{source:?}: yt-dlp returned no URL"));
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
-                // Only a bot check or unreadable cookies are worth retrying with other cookies.
-                let retryable = message.contains("Sign in to confirm")
-                    || message.contains("cookie")
-                    || message.contains("DPAPI");
-                failures.push(format!("{source:?}: {message}"));
-                if !retryable {
-                    break;
-                }
+        if let Some(handle) = smtc::setup(Arc::clone(&engine)) {
+            if let Ok(mut guard) = emitter_shared.lock() {
+                guard.smtc = Some(handle);
             }
         }
     }
 
-    let bot_check = failures.iter().any(|failure| failure.contains("Sign in to confirm"));
-    let summary = failures.join("\n");
-    if bot_check {
-        bail!(
-            "YouTube is asking for sign-in (bot check). Close your browser and retry, or export your YouTube cookies to `tools/cookies.txt`.\n{summary}"
-        );
-    }
-    bail!("Could not get a stream URL.\n{summary}")
-}
-
-/// File-extension hint for Symphonia, taken from the `mime=` parameter of the stream URL.
-fn extension_from_url(url: &str) -> &'static str {
-    if url.contains("mime=audio%2Fwebm") {
-        "webm"
-    } else {
-        "m4a"
-    }
-}
-
-/// Downloads the stream into memory using ranged requests (googlevideo rejects huge plain GETs).
-fn download_stream(url: &str, status: &SharedStatus, stop: &AtomicBool) -> Result<Vec<u8>> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("Could not create the Tokio runtime")?;
-
-    runtime.block_on(async {
-        let http = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
-            .build()
-            .context("Could not create the HTTP client")?;
-
-        let mut data = Vec::<u8>::new();
-        let mut total: Option<u64> = None;
-
-        loop {
-            if stop.load(Ordering::Acquire) {
-                bail!("Stopped.");
-            }
-            let start = data.len() as u64;
-            let end = start + DOWNLOAD_CHUNK - 1;
-            let response = http
-                .get(url)
-                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
-                .header(reqwest::header::REFERER, "https://www.youtube.com/")
-                .send()
-                .await
-                .context("HTTP request for the audio stream failed")?
-                .error_for_status()
-                .context("The audio server rejected the request")?;
-
-            // `Content-Range: bytes 0-4194303/9876543` tells us the full size.
-            if total.is_none() {
-                total = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.rsplit('/').next())
-                    .and_then(|value| value.trim().parse::<u64>().ok());
-            }
-
-            let chunk = response.bytes().await.context("Could not read the audio response body")?;
-            if chunk.is_empty() {
-                break;
-            }
-            data.extend_from_slice(&chunk);
-
-            match total {
-                Some(total) => {
-                    set_status(
-                        status,
-                        format!(
-                            "Downloading… {:.1} / {:.1} MB",
-                            data.len() as f64 / 1_048_576.0,
-                            total as f64 / 1_048_576.0
-                        ),
-                    );
-                    if data.len() as u64 >= total {
-                        break;
+    let stop = Arc::new(AtomicBool::new(false));
+    let input_stop = Arc::clone(&stop);
+    let input_tx = tx.clone();
+    let input_handle = thread::spawn(move || {
+        while !input_stop.load(Ordering::Acquire) {
+            match event::poll(Duration::from_millis(150)) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                        if input_tx.send(AppEvent::Key(key)).is_err() {
+                            break;
+                        }
                     }
-                }
-                None => break, // server ignored Range and sent everything in one go
+                    Ok(Event::Resize(_, _)) => {
+                        if input_tx.send(AppEvent::Resize).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                },
+                Ok(false) => {}
+                Err(_) => break,
             }
         }
-        Ok(data)
-    })
-}
+    });
 
-/// Makes a video title safe to use as a Windows file name.
-fn sanitize_file_name(title: &str) -> String {
-    let cleaned: String = title
-        .chars()
-        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    let limited: String = trimmed.chars().take(120).collect();
-    if limited.is_empty() { "audio".to_owned() } else { limited }
-}
-
-fn play_track(track: &Track, status: &SharedStatus, stop: &AtomicBool) -> Result<()> {
-    set_status(status, "Resolving stream URL with yt-dlp…");
-    let url = resolve_stream_url(&track.id)?;
-    if stop.load(Ordering::Acquire) {
-        set_status(status, "Stopped.");
-        return Ok(());
-    }
-
-    let extension = extension_from_url(&url);
-    let audio_bytes = match download_stream(&url, status, stop) {
-        Ok(bytes) => bytes,
-        Err(_) if stop.load(Ordering::Acquire) => {
-            set_status(status, "Stopped.");
-            return Ok(());
+    let app = App::new(engine, library, tx);
+    let result = tui::run(app, rx, Arc::clone(&stop));
+    #[cfg(windows)]
+    if let Ok(mut guard) = emitter_shared.lock() {
+        if let Some(handle) = guard.smtc.take() {
+            handle.shutdown();
         }
-        Err(error) => return Err(error),
-    };
-    if audio_bytes.is_empty() {
-        bail!("The audio URL returned an empty response.");
     }
-
-    // Keep a copy of the downloaded audio in the current directory. The bytes are saved
-    // exactly as received (AAC in an .m4a container, or Opus in .webm), so the extension
-    // matches the real format. A failure here must not stop playback.
-    let saved_name = format!("{}.{}", sanitize_file_name(&track.title), extension);
-    if let Err(error) = std::fs::write(&saved_name, &audio_bytes) {
-        eprintln!("Could not save {saved_name}: {error}");
-    }
-
-    set_status(
-        status,
-        format!("Downloaded {:.1} MB. Decoding…", audio_bytes.len() as f64 / 1_048_576.0),
-    );
-    let (decoded_samples, source_rate, source_channels) = decode_audio(audio_bytes, extension)?;
-    if stop.load(Ordering::Acquire) {
-        set_status(status, "Stopped.");
-        return Ok(());
-    }
-
-    play_pcm(decoded_samples, source_rate, source_channels, status, stop)?;
-    set_status(
-        status,
-        if stop.load(Ordering::Acquire) { "Stopped." } else { "Playback finished." },
-    );
-    Ok(())
+    stop.store(true, Ordering::Release);
+    let _ = input_handle.join();
+    result
 }
 
-fn decode_audio(bytes: Vec<u8>, extension: &str) -> Result<(Vec<f32>, u32, usize)> {
-    let source = Cursor::new(bytes);
-    let media_stream = MediaSourceStream::new(Box::new(source), Default::default());
+// ---------------------------------------------------------------------------
+// Headless diagnostic CLI modes
+// ---------------------------------------------------------------------------
 
-    let mut hint = Hint::new();
-    if !extension.is_empty() {
-        hint.with_extension(extension);
+fn run_smoke(query: &str) -> i32 {
+    if query.trim().is_empty() {
+        eprintln!("Usage: groove --smoke <query>");
+        return 2;
     }
+    println!("[smoke] searching for \"{query}\"...");
+    let tracks = match ytdlp::search_tracks(query) {
+        Ok(t) if !t.is_empty() => t,
+        Ok(_) => {
+            eprintln!("[smoke] no search results");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("[smoke] search failed: {e:#}");
+            return 1;
+        }
+    };
+    let track = &tracks[0];
+    println!(
+        "[smoke] picked: {} — {} ({})",
+        track.title, track.artists, track.id
+    );
 
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            media_stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .context("Symphonia could not identify/de-mux the downloaded audio format")?;
+    println!("[smoke] resolving stream URL...");
+    let url = match ytdlp::resolve_stream_url(&track.id, false) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("[smoke] URL resolution failed: {e:#}");
+            return 1;
+        }
+    };
+    let ext = ytdlp::extension_from_url(&url);
+    println!("[smoke] resolved ({ext}) URL");
+
+    let (source, handle) = match StreamSource::start(&url) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("[smoke] stream start failed: {e:#}");
+            return 1;
+        }
+    };
+
+    let mss = MediaSourceStream::new(Box::new(source), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension(ext);
+
+    let probed = match symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let extra = handle.take_error().unwrap_or_default();
+            eprintln!("[smoke] probe failed: {e} {extra}");
+            handle.cancel();
+            return 1;
+        }
+    };
 
     let mut format = probed.format;
-    let track = format
-        .default_track()
-        .context("No default audio track was found")?;
-    let track_id = track.id;
-    let codec_params = track.codec_params.clone();
-    let _ = track;
+    let Some(track_info) = format.default_track() else {
+        eprintln!("[smoke] no default audio track");
+        handle.cancel();
+        return 1;
+    };
+    let track_id = track_info.id;
+    let codec_params = track_info.codec_params.clone();
+    let sample_rate = codec_params.sample_rate.unwrap_or(48_000) as f64;
 
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = match symphonia::default::get_codecs()
         .make(&codec_params, &DecoderOptions::default())
-        .context("Symphonia does not support this audio codec")?;
+    {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("[smoke] decoder init failed: {e}");
+            handle.cancel();
+            return 1;
+        }
+    };
 
-    let mut samples = Vec::<f32>::new();
-    let mut sample_buffer: Option<SampleBuffer<f32>> = None;
-    let mut source_rate: Option<u32> = None;
-    let mut source_channels: Option<usize> = None;
+    let mut decoded_frames: u64 = 0;
+    let target_frames = (sample_rate * 3.0) as u64;
+    let start = Instant::now();
 
-    loop {
+    while decoded_frames < target_frames {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(SymphoniaError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+            Ok(p) => p,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
             }
             Err(SymphoniaError::ResetRequired) => {
-                bail!("Symphonia requested a decoder reset; this simple test does not handle chained streams.");
+                decoder.reset();
+                continue;
             }
-            Err(error) => return Err(error).context("Error while reading an audio packet"),
+            Err(e) => {
+                eprintln!("[smoke] packet error: {e}");
+                handle.cancel();
+                return 1;
+            }
         };
-
         if packet.track_id() != track_id {
             continue;
         }
-
         match decoder.decode(&packet) {
-            Ok(decoded) => {
-                if sample_buffer.is_none() {
-                    source_rate = Some(decoded.spec().rate);
-                    source_channels = Some(decoded.spec().channels.count());
-                    sample_buffer = Some(SampleBuffer::<f32>::new(
-                        decoded.capacity() as u64,
-                        *decoded.spec(),
-                    ));
-                }
+            Ok(decoded) => decoded_frames += decoded.frames() as u64,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(e) => {
+                eprintln!("[smoke] decode error: {e}");
+                handle.cancel();
+                return 1;
+            }
+        }
+    }
 
-                let output = sample_buffer
-                    .as_mut()
-                    .expect("sample buffer was initialized above");
-                output.copy_interleaved_ref(decoded);
-                samples.extend_from_slice(output.samples());
-            }
-            Err(SymphoniaError::DecodeError(_)) => {
-                // A damaged packet can be skipped; keep trying the remaining packets.
-                continue;
-            }
-            Err(SymphoniaError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+    handle.cancel();
+    let secs = decoded_frames as f64 / sample_rate;
+    println!(
+        "[smoke] OK: decoded {secs:.2}s ({decoded_frames} frames) in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
+    0
+}
+
+struct PrintEmitter;
+
+impl Emitter for PrintEmitter {
+    fn state(&self, e: &PlayerStateEvent) {
+        println!("[engine] state: {:?} {:?}", e.status, e.message);
+    }
+    fn position(&self, _e: &PositionEvent) {}
+    fn level(&self, _e: &LevelEvent) {}
+    fn error(&self, e: &PlayerErrorEvent) {
+        eprintln!("[engine] error ({:?}): {}", e.kind, e.message);
+    }
+    fn queue(&self, _e: &QueueEvent) {}
+}
+
+fn run_smoke_engine(query: &str) -> i32 {
+    if query.trim().is_empty() {
+        eprintln!("Usage: groove --smoke-engine <query>");
+        return 2;
+    }
+    let tracks = match ytdlp::search_tracks(query) {
+        Ok(t) if !t.is_empty() => t,
+        Ok(_) => {
+            eprintln!("[smoke-engine] no search results");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("[smoke-engine] search failed: {e:#}");
+            return 1;
+        }
+    };
+    let track = tracks[0].clone();
+    println!("[smoke-engine] picked: {} — {}", track.title, track.artists);
+
+    let engine = match PlayerEngine::new(Arc::new(PrintEmitter)) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("[smoke-engine] engine init failed: {e:#}");
+            return 1;
+        }
+    };
+    engine.set_volume(0.0); // muted
+    engine.play(track);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut playing = false;
+    while Instant::now() < deadline {
+        let snap = engine.snapshot();
+        match snap.status {
+            PlayerStatus::Playing => {
+                playing = true;
                 break;
             }
-            Err(error) => return Err(error).context("Symphonia failed to decode an audio packet"),
-        }
-    }
-
-    if samples.is_empty() {
-        bail!("Symphonia decoded zero audio samples.");
-    }
-
-    Ok((
-        samples,
-        source_rate.context("Could not determine the decoded sample rate")?,
-        source_channels.context("Could not determine the decoded channel count")?,
-    ))
-}
-
-fn play_pcm(
-    source_samples: Vec<f32>,
-    source_rate: u32,
-    source_channels: usize,
-    status: &SharedStatus,
-    stop: &AtomicBool,
-) -> Result<()> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .context("No default audio output device was found")?;
-    let supported_config = device
-        .default_output_config()
-        .context("Could not query the default audio output configuration")?;
-    let sample_format = supported_config.sample_format();
-    let config: cpal::StreamConfig = supported_config.into();
-    let output_rate = config.sample_rate.0;
-    let output_channels = config.channels as usize;
-
-    let stereo_samples = Arc::new(resample_to_stereo(
-        &source_samples,
-        source_rate,
-        source_channels,
-        output_rate,
-    ));
-    if stereo_samples.is_empty() {
-        bail!("No samples remained after converting to the output sample rate.");
-    }
-
-    let cursor = Arc::new(AtomicUsize::new(0));
-    let stream = match sample_format {
-        cpal::SampleFormat::F32 => {
-            let audio = Arc::clone(&stereo_samples);
-            let position = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |output: &mut [f32], _| {
-                    render_samples(output, &audio, &position, output_channels, |v| v);
-                },
-                |error| eprintln!("CPAL output error: {error}"),
-                None,
-            )?
-        }
-        cpal::SampleFormat::I16 => {
-            let audio = Arc::clone(&stereo_samples);
-            let position = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |output: &mut [i16], _| {
-                    render_samples(output, &audio, &position, output_channels, |v| {
-                        (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-                    });
-                },
-                |error| eprintln!("CPAL output error: {error}"),
-                None,
-            )?
-        }
-        cpal::SampleFormat::U16 => {
-            let audio = Arc::clone(&stereo_samples);
-            let position = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |output: &mut [u16], _| {
-                    render_samples(output, &audio, &position, output_channels, |v| {
-                        (((v.clamp(-1.0, 1.0) + 1.0) * 0.5) * u16::MAX as f32) as u16
-                    });
-                },
-                |error| eprintln!("CPAL output error: {error}"),
-                None,
-            )?
-        }
-        other => bail!("Unsupported default audio sample format: {other:?}"),
-    };
-
-    stream.play().context("Could not start the audio output stream")?;
-    set_status(
-        status,
-        format!(
-            "Playing via CPAL at {} Hz / {} output channel(s)…",
-            output_rate, output_channels
-        ),
-    );
-
-    // Keep the CPAL stream alive until the callback has consumed the decoded audio.
-    while cursor.load(Ordering::Relaxed) < stereo_samples.len() && !stop.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_millis(100));
-    }
-    drop(stream);
-    Ok(())
-}
-
-fn render_samples<T, F>(
-    output: &mut [T],
-    stereo: &[f32],
-    cursor: &AtomicUsize,
-    output_channels: usize,
-    convert: F,
-) where
-    F: Fn(f32) -> T,
-{
-    let channels = output_channels.max(1);
-    let mut position = cursor.load(Ordering::Relaxed);
-
-    for frame in output.chunks_mut(channels) {
-        let left = stereo.get(position).copied().unwrap_or(0.0);
-        let right = stereo.get(position + 1).copied().unwrap_or(0.0);
-
-        if position < stereo.len() {
-            position = (position + 2).min(stereo.len());
-        }
-
-        if channels == 1 {
-            frame[0] = convert((left + right) * 0.5);
-        } else {
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                *sample = convert(match channel {
-                    0 => left,
-                    1 => right,
-                    _ => 0.0,
-                });
+            PlayerStatus::Error => {
+                eprintln!("[smoke-engine] playback error: {:?}", snap.message);
+                return 1;
             }
+            _ => thread::sleep(Duration::from_millis(100)),
         }
     }
+    if !playing {
+        eprintln!("[smoke-engine] timed out waiting for Playing state");
+        return 1;
+    }
 
-    cursor.store(position, Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(500));
+    engine.pause();
+    thread::sleep(Duration::from_millis(200));
+    if engine.snapshot().status != PlayerStatus::Paused {
+        eprintln!("[smoke-engine] expected Paused status");
+        return 1;
+    }
+
+    engine.resume();
+    thread::sleep(Duration::from_millis(200));
+    if engine.snapshot().status != PlayerStatus::Playing {
+        eprintln!("[smoke-engine] expected Playing status after resume");
+        return 1;
+    }
+
+    engine.seek(15.0);
+    thread::sleep(Duration::from_millis(800));
+    let snap = engine.snapshot();
+    println!(
+        "[smoke-engine] OK: status={:?} pos={:.2}s dur={:.2}s",
+        snap.status, snap.position_secs, snap.duration_secs
+    );
+    engine.pause();
+    0
 }
 
-fn resample_to_stereo(
-    input: &[f32],
-    source_rate: u32,
-    source_channels: usize,
-    output_rate: u32,
-) -> Vec<f32> {
-    let channels = source_channels.max(1);
-    let source_frames = input.len() / channels;
-    if source_frames == 0 || source_rate == 0 || output_rate == 0 {
-        return Vec::new();
+fn run_probe(query: &str) -> i32 {
+    if query.trim().is_empty() {
+        eprintln!("Usage: groove --probe <query>");
+        return 2;
     }
-
-    let output_frames = ((source_frames as u128 * output_rate as u128) / source_rate as u128)
-        .min(usize::MAX as u128) as usize;
-    let mut output = Vec::with_capacity(output_frames.saturating_mul(2));
-
-    for frame in 0..output_frames {
-        let source_position = frame as f64 * source_rate as f64 / output_rate as f64;
-        let first = (source_position.floor() as usize).min(source_frames - 1);
-        let second = (first + 1).min(source_frames - 1);
-        let fraction = (source_position - first as f64) as f32;
-        let (left_a, right_a) = source_stereo_frame(input, first, channels);
-        let (left_b, right_b) = source_stereo_frame(input, second, channels);
-        output.push(left_a + (left_b - left_a) * fraction);
-        output.push(right_a + (right_b - right_a) * fraction);
+    let tracks = match ytdlp::search_tracks(query) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("[probe] search failed: {e:#}");
+            return 1;
+        }
+    };
+    match serde_json::to_string_pretty(&tracks) {
+        Ok(json) => println!("{json}"),
+        Err(e) => eprintln!("[probe] json error: {e}"),
     }
-
-    output
-}
-
-fn source_stereo_frame(input: &[f32], frame: usize, channels: usize) -> (f32, f32) {
-    let offset = frame * channels;
-    if channels == 1 {
-        let mono = input.get(offset).copied().unwrap_or(0.0);
-        (mono, mono)
-    } else {
-        (
-            input.get(offset).copied().unwrap_or(0.0),
-            input.get(offset + 1).copied().unwrap_or(0.0),
-        )
+    if let Some(first) = tracks.first() {
+        let lyr = lyrics::fetch_lyrics(first);
+        match serde_json::to_string_pretty(&lyr) {
+            Ok(json) => println!("\n[probe] lyrics:\n{json}"),
+            Err(e) => eprintln!("[probe] lyrics json error: {e}"),
+        }
     }
+    0
 }
