@@ -118,6 +118,7 @@ pub enum LyricsState {
 #[derive(Clone, Debug)]
 pub enum PromptKind {
     NewPlaylist,
+    SaveAlbum,
     RenamePlaylist { id: String },
     SaveQueueAsPlaylist,
     AddLocalFolder,
@@ -557,13 +558,31 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn play_selection(&mut self) {
+        let collection = match self.tab {
+            Tab::Home => self.album_view.as_ref()
+                .map(|(_, tracks)| (tracks, self.album_selected)),
+            Tab::Library if self.lib_pane == LibraryPane::Tracks => self.selected_playlist()
+                .map(|playlist| (&playlist.tracks, self.lib_track_selected)),
+            _ => None,
+        };
+        if let Some((tracks, index)) = collection {
+            self.engine.play_collection(tracks, index);
+        } else if let Some(track) = self.selected_track() {
+            self.play_track(track);
+        }
+        self.dirty = true;
+    }
+
     pub fn toggle_play_pause(&mut self) {
         match self.status {
             PlayerStatus::Playing => self.engine.pause(),
             PlayerStatus::Paused => self.engine.resume(),
             PlayerStatus::Idle | PlayerStatus::Error => {
-                if let Some(track) = self.selected_track().or_else(|| self.current_track.clone()) {
-                    self.engine.play(track);
+                if self.selected_track().is_some() {
+                    self.play_selection();
+                } else if let Some(track) = self.current_track.clone() {
+                    self.play_track(track);
                 }
             }
             PlayerStatus::Loading => {}
@@ -702,8 +721,14 @@ impl App {
         };
         self.modal = Modal::None;
         match kind {
-            PromptKind::NewPlaylist => {
-                match self.library.create_playlist(&input, Vec::new(), PlaylistKind::User) {
+            PromptKind::NewPlaylist | PromptKind::SaveAlbum => {
+                let tracks = if matches!(kind, PromptKind::SaveAlbum) {
+                    let Some((_, tracks)) = &self.album_view else { return };
+                    tracks.clone()
+                } else {
+                    Vec::new()
+                };
+                match self.library.create_playlist(&input, tracks, PlaylistKind::User) {
                     Ok(updated) => {
                         self.lib = updated;
                         self.lib_sidebar_selected = 3; // newly created goes to index 0 of playlists
@@ -900,11 +925,8 @@ impl App {
             AppEvent::PlaylistLoaded { result } => match result {
                 Ok((title, tracks)) if !tracks.is_empty() => {
                     let total = tracks.len();
-                    let mut iter = tracks.into_iter();
-                    let first = iter.next().unwrap();
-                    let rest: Vec<Track> = iter.collect();
-                    self.play_track(first);
-                    self.engine.set_queue(rest);
+                    self.engine.play_collection(&tracks, 0);
+                    self.dirty = true;
                     self.tab = Tab::Queue;
                     self.set_toast(format!("Playing \"{title}\" ({total} tracks)"), false);
                 }

@@ -62,6 +62,7 @@ cargo run --release
 | Key | Action |
 | --- | --- |
 | `Enter` | Play selected item / open album / submit |
+| `Enter` in an open album, mix or saved playlist | Replace Upcoming and play from the selection, wrapping to earlier tracks once |
 | `a` | Append selected track to queue |
 | `g` | Start song radio from selected track (YouTube tracks) |
 | `p` | Add selected track to a playlist |
@@ -72,7 +73,7 @@ cargo run --release
 | `R` | Rename playlist (Library) |
 | `d` | Delete playlist / manage Local folders / remove track from playlist or upcoming queue |
 | `c` | Clear recent (Library) or clear upcoming (Queue) |
-| `s` | Save upcoming queue as a playlist (Queue) |
+| `s` | Save the entire open album or mix as a Library playlist (Home), or save upcoming queue as a playlist (Queue) |
 | `[` / `]` | Adjust lyric sync offset by -250 ms / +250 ms (Lyrics) |
 
 ## Updating Without Rebuilding

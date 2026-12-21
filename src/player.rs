@@ -603,6 +603,16 @@ impl PlayerEngine {
         self.apply(transition);
     }
 
+    pub fn play_collection(self: &Arc<Self>, tracks: &[Track], index: usize) {
+        let transition = {
+            let mut inner = self.inner.lock().unwrap();
+            let transition = inner.queue.play_collection(tracks, index);
+            self.emit_queue(&inner);
+            transition
+        };
+        self.apply(transition);
+    }
+
     pub fn enqueue(self: &Arc<Self>, track: Track) {
         let (transition, _) = {
             let mut inner = self.inner.lock().unwrap();

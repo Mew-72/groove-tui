@@ -971,7 +971,8 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let hints: &[(&str, &str)] = match app.tab {
         Tab::Home if app.album_view.is_some() => &[
-            ("Enter", "Play"),
+            ("Enter", "Play all from here"),
+            ("s", "Save all"),
             ("a", "Queue"),
             ("g", "Radio"),
             ("p", "Playlist"),
@@ -1062,7 +1063,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 25.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 26.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1094,7 +1095,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),
                 help_row("F / M / u", "Add / manage / refresh local folders (or F5)"),
-                help_row("c / s", "Clear recent or upcoming / save queue as playlist"),
+                help_row("c / s", "Clear recent or queue / save album or queue"),
                 help_row("[ / ]", "Adjust lyric offset -250ms / +250ms"),
             ];
             f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), popup);
@@ -1204,6 +1205,11 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 ),
                 PromptKind::RenamePlaylist { .. } => (
                     " Rename Playlist ",
+                    50.min(area.width.saturating_sub(4)),
+                    "Enter confirm · Esc cancel",
+                ),
+                PromptKind::SaveAlbum => (
+                    " Save All as Playlist ",
                     50.min(area.width.saturating_sub(4)),
                     "Enter confirm · Esc cancel",
                 ),

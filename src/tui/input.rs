@@ -307,9 +307,17 @@ fn handle_home_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('k') | KeyCode::Up => {
                 app.album_selected = app.album_selected.saturating_sub(1);
             }
-            KeyCode::Enter => {
-                if let Some(track) = app.selected_track() {
-                    app.play_track(track);
+            KeyCode::Enter if !app.album_loading => app.play_selection(),
+            KeyCode::Char('s') => {
+                if let Some((album, tracks)) = &app.album_view {
+                    if tracks.is_empty() {
+                        app.set_toast("No tracks to save", false);
+                    } else {
+                        app.modal = Modal::Prompt {
+                            kind: PromptKind::SaveAlbum,
+                            input: TextInput::from_text(album.title.clone()),
+                        };
+                    }
                 }
             }
             KeyCode::Char('a') => {
@@ -471,11 +479,7 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
                 app.lib_pane = LibraryPane::Tracks;
                 app.lib_track_selected = 0;
             }
-            LibraryPane::Tracks => {
-                if let Some(track) = app.selected_track() {
-                    app.play_track(track);
-                }
-            }
+            LibraryPane::Tracks => app.play_selection(),
         },
         KeyCode::Char('n') => {
             app.modal = Modal::Prompt {

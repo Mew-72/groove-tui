@@ -54,6 +54,15 @@ impl QueueState {
         Transition::Play(track)
     }
 
+    /// Start at the selection and wrap once so every other entry is upcoming.
+    pub fn play_collection(&mut self, tracks: &[Track], index: usize) -> Transition {
+        let Some(track) = tracks.get(index) else {
+            return Transition::None;
+        };
+        self.upcoming = tracks[index + 1..].iter().chain(&tracks[..index]).cloned().collect();
+        self.play(track.clone())
+    }
+
     /// `enqueue(track)`: append; if idle with no current track, start it.
     pub fn enqueue(&mut self, track: Track, is_idle: bool) -> Transition {
         if self.current.is_none() && is_idle {
@@ -201,6 +210,21 @@ mod tests {
         s.play(track("a"));
         s.play(track("a"));
         assert!(s.history.is_empty());
+    }
+
+    #[test]
+    fn collection_wraps_once_and_replaces_upcoming() {
+        let mut s = QueueState::new();
+        s.play(track("old"));
+        s.set_queue(vec![track("other")]);
+        let tracks = [track("a"), track("b"), track("c")];
+        assert_eq!(s.play_collection(&tracks, 1), Transition::Play(track("b")));
+        assert_eq!(s.history, vec![track("old")]);
+        assert_eq!(s.upcoming, vec![track("c"), track("a")]);
+        assert_eq!(s.play_collection(&[], 0), Transition::None);
+        assert_eq!(s.upcoming, vec![track("c"), track("a")]);
+        assert_eq!(s.play_collection(&tracks[..1], 0), Transition::Play(track("a")));
+        assert!(s.upcoming.is_empty());
     }
 
     #[test]
