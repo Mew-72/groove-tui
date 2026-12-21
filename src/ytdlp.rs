@@ -787,7 +787,7 @@ fn rustypipe() -> &'static RustyPipe {
     })
 }
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -940,6 +940,19 @@ pub fn parse_playlist_json(raw_json: &str, from_youtube: bool) -> Result<(String
 
 /// Fetches metadata for any public YouTube / YouTube Music playlist URL via `yt-dlp --flat-playlist`.
 pub fn fetch_playlist_tracks(playlist_url: &str) -> Result<(String, Vec<Track>)> {
+    fetch_playlist(playlist_url, None)
+}
+
+/// YouTube Mix is an open-ended playlist, so never fetch it without a limit.
+pub(crate) fn radio_mix(seed: &str) -> Result<Vec<Track>> {
+    if seed.len() != 11 || !seed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        bail!("Invalid YouTube video ID");
+    }
+    let url = format!("https://www.youtube.com/watch?v={seed}&list=RD{seed}");
+    fetch_playlist(&url, Some(crate::feed::RADIO_MAX + 1)).map(|(_, tracks)| tracks)
+}
+
+fn fetch_playlist(playlist_url: &str, limit: Option<usize>) -> Result<(String, Vec<Track>)> {
     let url = playlist_url.trim();
     if url.is_empty() {
         bail!("Playlist URL cannot be empty.");
@@ -955,6 +968,10 @@ pub fn fetch_playlist_tracks(playlist_url: &str) -> Result<(String, Vec<Track>)>
     let _update_gate = update_gate().read().unwrap_or_else(|p| p.into_inner());
 
     let mut command = ytdlp_command();
+    if let Some(limit) = limit {
+        command.args(["--yes-playlist", "--socket-timeout", "8", "--retries", "1",
+                      "--extractor-retries", "1", "--playlist-end"]).arg(limit.to_string());
+    }
     command
         .args(["--flat-playlist", "--dump-single-json", "--no-warnings"])
         .arg(url);

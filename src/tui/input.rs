@@ -82,6 +82,16 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if key.code == KeyCode::Char('g') {
+        let selected = if app.visual { None } else { app.selected_track() };
+        if let Some(seed) = selected.or_else(|| app.current_track.clone()) {
+            app.spawn_radio(seed);
+        } else {
+            app.set_toast("Select or play a YouTube track to start radio", false);
+        }
+        return;
+    }
+
     if app.visual && !matches!(key.code, KeyCode::Char('T' | ' ' | '>' | '<' | '-' | '+' | '=' | ',' | '.' | 'q' | '?')) {
         app.visual = false;
         app.dirty = true;
@@ -356,6 +366,10 @@ fn handle_search_input_key(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_home_key(app: &mut App, key: KeyEvent) {
+    if key.code == KeyCode::F(5) && app.album_view.is_none() && !app.album_loading {
+        app.fetch_home();
+        return;
+    }
     if app.album_view.is_some() || app.album_loading {
         match key.code {
             KeyCode::Esc => {
@@ -390,11 +404,6 @@ fn handle_home_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char('a') => {
                 if let Some(track) = app.selected_track() {
                     app.enqueue_track(track);
-                }
-            }
-            KeyCode::Char('g') => {
-                if let Some(track) = app.selected_track() {
-                    app.spawn_radio(track);
                 }
             }
             KeyCode::Char('p') => {
@@ -451,11 +460,6 @@ fn handle_home_key(app: &mut App, key: KeyEvent) {
                 app.enqueue_track(track);
             }
         }
-        KeyCode::Char('g') => {
-            if let Some(track) = app.selected_track() {
-                app.spawn_radio(track);
-            }
-        }
         KeyCode::Char('p') => {
             if let Some(track) = app.selected_track() {
                 app.open_add_to_playlist(track);
@@ -504,11 +508,6 @@ fn handle_search_nav_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('a') => {
             if let Some(track) = app.selected_track() {
                 app.enqueue_track(track);
-            }
-        }
-        KeyCode::Char('g') => {
-            if let Some(track) = app.selected_track() {
-                app.spawn_radio(track);
             }
         }
         KeyCode::Char('p') => {
@@ -636,11 +635,6 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
                 app.enqueue_track(track);
             }
         }
-        KeyCode::Char('g') => {
-            if let Some(track) = app.selected_track() {
-                app.spawn_radio(track);
-            }
-        }
         KeyCode::Char('p') => {
             if let Some(track) = app.selected_track() {
                 app.open_add_to_playlist(track);
@@ -708,11 +702,6 @@ fn handle_queue_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('a') => {
             if let Some(track) = app.selected_track() {
                 app.enqueue_track(track);
-            }
-        }
-        KeyCode::Char('g') => {
-            if let Some(track) = app.selected_track() {
-                app.spawn_radio(track);
             }
         }
         KeyCode::Char('p') => {

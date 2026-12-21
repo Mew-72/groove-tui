@@ -64,7 +64,8 @@ cargo run --release
 | `Enter` | Play selected item / open album / submit |
 | `Enter` in an open album, mix or saved playlist | Replace Upcoming and play from the selection, wrapping to earlier tracks once |
 | `a` | Append selected track to queue |
-| `g` | Start song radio from selected track (YouTube tracks) |
+| `F5` on Home | Retry unavailable charts and new releases |
+| `g` | Start radio from the selected YouTube song or the current song if nothing is selected |
 | `p` | Add selected track to a playlist |
 | `n` | New playlist (Library) |
 | `F` | Add local music folder (Library) |
@@ -145,3 +146,10 @@ are saved on normal exit. Changes affect newly decoded audio.
 
 Crossfades shorten for short tracks or late streams. Slow network responses can
 still cause a gap. Encoder padding removal depends on format and decoder support.
+
+### Radio (0.1.8)
+
+Press `g` outside text input. Radio tries YouTube Music first and falls back to
+a YouTube Mix. On success it replaces Upcoming with up to 25 related tracks.
+If idle, Groove starts the seed song. Playing and paused tracks keep their state.
+Failed requests leave the queue intact. Press `4` to inspect the result.

@@ -312,13 +312,9 @@ fn failed_request_returns_error_and_clears_guard() {
     assert_eq!(request(|| 42).unwrap(), 42);
 }
 
-/// Runs one RustyPipe future on a throwaway current-thread runtime (call from a
-/// background worker thread), bounded by [`FETCH_TIMEOUT`].
+/// Keep the reactor alive for pooled HTTP connections across feed requests.
 fn block_on<T>(what: &str, fut: impl Future<Output = Result<T, rustypipe::error::Error>>) -> Result<T, IpcError> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| IpcError::new(format!("could not start the feed runtime: {e}")))?;
+    let rt = crate::ytdlp::runtime();
     request(|| rt.block_on(async {
         match tokio::time::timeout(FETCH_TIMEOUT, fut).await {
             Ok(result) => result.map_err(|e| to_ipc_error(what, e)),
@@ -331,22 +327,53 @@ fn block_on<T>(what: &str, fut: impl Future<Output = Result<T, rustypipe::error:
 // Feed endpoints (blocking)
 // ---------------------------------------------------------------------------
 
+fn nonempty<T>(name: &str, items: Vec<T>) -> Result<Vec<T>, IpcError> {
+    if items.is_empty() {
+        Err(IpcError::new(format!("YouTube Music returned no {name}")))
+    } else {
+        Ok(items)
+    }
+}
+
+fn chart_tracks(country: Option<Country>) -> Result<Vec<Track>, IpcError> {
+    let charts = block_on("charts", rustypipe().query().music_charts(country))?;
+    let mut items = charts.top_tracks;
+    if items.is_empty() {
+        items = charts.trending_tracks;
+    }
+    if items.is_empty() {
+        if let Some(id) = charts.top_playlist_id.or(charts.trending_playlist_id) {
+            items = block_on("chart playlist", rustypipe().query().music_playlist(&id))?.tracks.items;
+        }
+    }
+    Ok(dedupe(items.into_iter().map(|t| track_from_item(t, None, "")).collect()))
+}
+
 /// Top songs chart for `country` (ISO code; default: system region, else US).
 pub fn charts(country: Option<&str>) -> Result<Vec<Track>, IpcError> {
     let code = resolve_country(country, system_locale().as_deref());
     cached(charts_cache(), code.clone(), Instant::now, || {
-        let country = parse_country(&code);
-        let charts = block_on("charts", rustypipe().query().music_charts(country))?;
-        Ok(dedupe(charts.top_tracks.into_iter().map(|t| track_from_item(t, None, "")).collect()))
+        let tracks = match chart_tracks(parse_country(&code)) {
+            Ok(tracks) if !tracks.is_empty() => tracks,
+            _ => chart_tracks(None)?,
+        };
+        nonempty("charts", tracks)
     })
 }
 
 /// New album / single releases.
 pub fn new_releases() -> Result<Vec<FeedAlbum>, IpcError> {
     cached(new_releases_cache(), (), Instant::now, || {
-        let albums = block_on("new releases", rustypipe().query().music_new_albums())?;
+        let fetch = || block_on("new releases", rustypipe().query().music_new_albums());
+        let albums = match fetch() {
+            Err(e) if e.kind == ErrorKind::Network => {
+                std::thread::sleep(Duration::from_millis(400));
+                fetch()?
+            }
+            result => result?,
+        };
         let mut seen = std::collections::HashSet::new();
-        Ok(albums
+        nonempty("new releases", albums
             .into_iter()
             .filter(|a| seen.insert(a.id.clone()))
             .map(|a| {
@@ -364,9 +391,24 @@ pub fn radio(track_id: &str) -> Result<Vec<Track>, IpcError> {
         return Err(IpcError::with_kind(ErrorKind::Other, "radio: empty track id"));
     }
     cached(radio_cache(), seed.clone(), Instant::now, || {
-        let page = block_on("radio", rustypipe().query().music_radio_track(&seed))?;
-        let tracks = page.items.into_iter().map(|t| track_from_item(t, None, "")).collect();
-        Ok(finalize_radio(&seed, tracks))
+        let primary = block_on("radio", rustypipe().query().music_radio_track(&seed))
+            .map(|page| page.items.into_iter().map(|t| track_from_item(t, None, "")).collect());
+        radio_results(&seed, primary, || {
+            crate::ytdlp::radio_mix(&seed).map_err(|e| IpcError::new(e.to_string()))
+        })
+    })
+}
+
+fn radio_results(
+    seed: &str,
+    primary: Result<Vec<Track>, IpcError>,
+    fallback: impl FnOnce() -> Result<Vec<Track>, IpcError>,
+) -> Result<Vec<Track>, IpcError> {
+    let usable = |items| nonempty("radio tracks", finalize_radio(seed, items));
+    primary.and_then(usable).or_else(|first| {
+        fallback().and_then(usable).map_err(|second| {
+            IpcError::new(format!("YouTube Mix failed: {} ({})", second.message, first.message))
+        })
     })
 }
 
@@ -514,6 +556,22 @@ mod tests {
     fn join_artists_skips_blank() {
         assert_eq!(join_artists(["A", " ", "B"]), "A, B");
         assert_eq!(join_artists(std::iter::empty()), "");
+    }
+
+    #[test]
+    fn radio_retries_empty_or_failed_pages_only() {
+        for page in [Ok(vec![]), Ok(vec![t("seed")]), Err(IpcError::new("offline"))] {
+            let result = radio_results("seed", page, || Ok(vec![t("seed"), t("b"), t("b")]));
+            assert_eq!(result.unwrap(), vec![t("b")]);
+        }
+        assert!(radio_results("seed", Ok(vec![]), || Ok(vec![t("seed")])).is_err());
+        assert_eq!(radio_results("seed", Ok(vec![t("a")]), || panic!()).unwrap(), vec![t("a")]);
+    }
+
+    #[test]
+    fn feed_runtime_survives_sequential_requests() {
+        let task = block_on("first", async { Ok(tokio::spawn(async { 42 })) }).unwrap();
+        assert_eq!(block_on("next", async { Ok(task.await.unwrap()) }).unwrap(), 42);
     }
 
     #[test]
