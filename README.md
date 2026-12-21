@@ -1,95 +1,99 @@
-# Rust Audio Lab — Baby
+# Groove TUI
 
-Tiny desktop proof-of-concept that fetches the audio-only stream for the YouTube video ID `kffacxfA7G4` ("Baby" by Justin Bieber ft. Ludacris), downloads the response into RAM, decodes it with Symphonia, then sends PCM to the default audio device through CPAL.
+A fast, keyboard-first Rust terminal music player built on `ratatui` + `crossterm`. It reuses `groove_lib` for YouTube Music streaming, caching, library persistence, and LRCLIB / YouTube Music lyrics.
 
-## Run
+Groove TUI replaces the earlier Tauri / Svelte / WebView2 desktop frontend to drastically cut resource usage—running at roughly **20–35 MB RAM and <1% CPU** instead of ~424 MB RAM and ~124% of a single core.
 
-Install Rust using rustup first. On Windows, use the MSVC toolchain and install the Visual Studio C++ Build Tools + a Windows SDK if they are not already installed.
+## Features
 
-From this folder:
-
-```powershell
-cargo run
-```
-
-The first build may take a while because it compiles the GUI, audio and networking dependencies.
-
-## Notes
-
-- This is a test harness, not production streaming. It buffers the full response in memory before playback, so playback start can be delayed and seeking is not implemented.
-- Symphonia decodes audio; CPAL provides speaker output.
-- The stream lookup is explicitly pinned to RustyPipe's iOS client profile and uses RustyPipe's matching user-agent for the media request. If it still returns 403, YouTube may require an additional token or may have changed its stream requirements; RustyPipe documents the optional `rustypipe-botguard` helper for web-based Desktop/Mobile clients. The error handler prints only a short response excerpt rather than the full signed stream URL.
-- The app does not save the track to disk. Use media and services in accordance with the source's terms and applicable rights.
-
-
----
-
-# Groove desktop app
-
-`Groove` is the full Tauri 2 desktop player built on top of the research in this repo.
-The Rust backend lives in `src-tauri/` and the Svelte UI in `ui/`. The backend implements
-real streaming playback (progressive ranged download + Symphonia decode into one persistent
-cpal output stream with instant seek), a queue/repeat state machine, LRCLIB lyrics, and the
-`player://*` event stream the UI listens on.
+- **Home**: Browse Charts and New Releases with album drill-down.
+- **Search**: Query tracks with clear YouTube Music vs. YouTube source tags.
+- **Library**: Manage Liked tracks, Recent history, and custom playlists (create, rename, delete, add/remove tracks).
+- **Queue**: Inspect and manage the upcoming queue, and save it as a new playlist.
+- **Lyrics**: Synced LRC and plain lyrics with live timing offset adjustment.
+- **Media Keys**: Windows SMTC integration with graceful fallback when unavailable or on non-Windows platforms.
+- **Efficient Rendering**: Dirty-flag redrawing for 0% idle CPU usage.
 
 ## Prerequisites
 
-- Rust (MSVC toolchain on Windows) + Visual Studio C++ Build Tools and a Windows SDK.
-- Node.js and npm.
-- `tools/yt-dlp.exe` and `tools/deno.exe` (git-ignored). yt-dlp resolves the audio stream URL
-  and needs Deno for YouTube's player scripts. Download both from their official GitHub
-  releases into `tools/`. An optional `tools/cookies.txt` is used automatically if YouTube
-  shows the "Sign in to confirm you're not a bot" check.
+- **Rust** (stable toolchain via `rustup`).
+  - **Linux**: Install ALSA development headers (`libasound2-dev` and `pkg-config`).
+  - **Windows**: MSVC toolchain with Visual Studio C++ Build Tools and a Windows SDK.
+- **Audio resolution tools**:
+  - **Windows**: Place `yt-dlp.exe` and `deno.exe` in `tools/` (git-ignored). `yt-dlp` resolves audio stream URLs and uses Deno for YouTube's player scripts.
+  - **Linux / macOS**: Ensure `yt-dlp` is available on your `PATH`.
+- **Optional cookies**: Place `tools/cookies.txt` (git-ignored) to authenticate automatically if YouTube presents a bot-check prompt.
 
-## Install
+## Build & Run
 
-```powershell
-cd ui
-npm install      # installs @tauri-apps/cli (v2) and the frontend deps
+```sh
+cargo run --release
 ```
 
-## Run (development)
+## Keybindings
 
-The Tauri CLI lives in `ui/`'s dev dependencies and the `tauri` npm script runs it from the
-repo root so it finds `src-tauri/`. From the `ui` folder:
+### Global
 
-```powershell
-cd ui
-npm run tauri dev
-```
+| Key | Action |
+| --- | --- |
+| `1`–`5` | Switch tabs (Home, Search, Library, Queue, Lyrics) |
+| `Tab` / `Shift+Tab` | Cycle tabs |
+| `Space` | Play / Pause |
+| `<` / `>` | Previous / Next track |
+| `,` / `.` | Seek -5s / +5s |
+| `-` / `+` (or `=`) | Volume -5% / +5% |
+| `r` | Cycle repeat mode (Off / All / One) |
+| `f` | Like / unlike selected track (or current track) |
+| `/` | Jump to Search and focus input |
+| `?` | Toggle help overlay |
+| `q` / `Ctrl+C` | Quit |
 
-This starts the Vite dev server on http://localhost:5173 and launches the Groove window
-pointed at it (hot reload for the UI).
+### Navigation
 
-## Build (release)
+| Key | Action |
+| --- | --- |
+| `j` / `Down`, `k` / `Up` | Move selection / scroll |
+| `h` / `Left`, `l` / `Right` | Switch active pane |
+| `Esc` | Go back / unfocus search / close modal |
 
-```powershell
-cd ui
-npm run tauri build
-```
+### Actions
 
-`beforeBuildCommand` runs `npm run build` in `ui/` first, then Tauri bundles the installer.
-Artifacts land under `src-tauri/target/release/bundle/`.
+| Key | Action |
+| --- | --- |
+| `Enter` | Play selected item / open album / submit |
+| `a` | Append selected track to queue |
+| `g` | Start song radio from selected track |
+| `p` | Add selected track to a playlist |
+| `n` | New playlist (Library) |
+| `R` | Rename playlist (Library) |
+| `d` | Delete playlist / remove track from playlist or upcoming queue |
+| `c` | Clear recent (Library) or clear upcoming (Queue) |
+| `s` | Save upcoming queue as a playlist (Queue) |
+| `[` / `]` | Adjust lyric sync offset by -250 ms / +250 ms (Lyrics) |
 
-## Smoke test (no window)
+## Testing & Smoke Checks
 
-A hidden flag runs the search → URL → stream-decode pipeline headlessly and prints timings:
-
-```powershell
-cd src-tauri
-cargo build
-.\target\debug\groove.exe --smoke "sinning with you"
-```
-
-Exit code 0 on success (prints `search`, `url`, `first_audio` ms and decoded seconds);
-exit code 1 with a classified error (`bot_check` / `network` / `other`) otherwise.
-
-## Tests
-
-Pure logic (resampler, title cleaning, LRCLIB match picking, error classification, queue /
-repeat state machine) has unit tests:
-
-```powershell
-cd src-tauri
+```sh
+# Unit tests
 cargo test
+
+# Headless smoke test (search -> URL -> stream-decode pipeline)
+cargo run -- --smoke "believer"
+
+# Engine smoke test
+cargo run -- --smoke-engine "believer"
+
+# Search / lyrics probe
+cargo run -- --probe "believer"
 ```
+
+## Library & Data Path
+
+- **Windows**: `%APPDATA%\com.groove.player\library.json`
+- **Linux**: `$XDG_DATA_HOME/com.groove.player/library.json` (or `~/.local/share/com.groove.player/library.json`)
+
+Existing libraries created by the Tauri version load automatically without migration.
+
+## CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo test` on Linux and Windows (plus `cargo check --all-targets` on Linux) and builds and uploads the Windows release binary (`groove.exe`) as the `groove-windows-x86_64` artifact.

@@ -2,11 +2,9 @@
 /tools
 /rustypipe_cache.json
 /rustypipe_reports
-*m4a
-*mp3
-/src-tauri/target
-/src-tauri/gen
-rustypipe_cache.json
+*.m4a
+*.mp3
 .agents/
 .kiro/
 skills-lock.json
+node_modules/
