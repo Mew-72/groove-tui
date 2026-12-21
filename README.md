@@ -114,3 +114,10 @@ Existing libraries created by the Tauri version load automatically without migra
 
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo test` on Linux and Windows (plus `cargo check --all-targets` on Linux) and builds and uploads the Windows release binary (`groove.exe`) as the `groove-windows-x86_64` artifact.
 - [`.github/workflows/release.yml`](.github/workflows/release.yml) builds Windows and Linux release binaries on `v*` tags and attaches them to a GitHub Release used by `groove --update`.
+
+### Queue and session controls (0.1.4)
+
+Press `N` to play a selection next, or `J` / `K` to move an Upcoming entry down / up.
+`S` shuffles Upcoming and enables shuffle for newly started collections. Turning it off
+keeps the present order. A normal exit saves the current track, position, queue, history,
+volume, shuffle and repeat in session.json beside the library. Press Space to resume.
