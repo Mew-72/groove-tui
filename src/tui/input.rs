@@ -1,6 +1,6 @@
 //! Keyboard event handling for normal mode, search input, and modal dialogs.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MediaKeyCode};
 
 use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab};
 
@@ -10,6 +10,35 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
     {
         app.should_quit = true;
+        return;
+    }
+
+    // Hardware / touchpad media keys always control playback, even while searching or in a modal.
+    if let KeyCode::Media(media) = key.code {
+        match media {
+            MediaKeyCode::PlayPause => app.toggle_play_pause(),
+            MediaKeyCode::Play => {
+                app.engine.resume();
+                app.dirty = true;
+            }
+            MediaKeyCode::Pause | MediaKeyCode::Stop => {
+                app.engine.pause();
+                app.dirty = true;
+            }
+            MediaKeyCode::TrackNext => {
+                app.engine.next();
+                app.dirty = true;
+            }
+            MediaKeyCode::TrackPrevious => {
+                app.engine.previous();
+                app.dirty = true;
+            }
+            MediaKeyCode::FastForward => app.seek_by(5.0),
+            MediaKeyCode::Rewind => app.seek_by(-5.0),
+            MediaKeyCode::LowerVolume => app.adjust_volume(-0.05),
+            MediaKeyCode::RaiseVolume => app.adjust_volume(0.05),
+            _ => {}
+        }
         return;
     }
 

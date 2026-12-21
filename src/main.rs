@@ -252,6 +252,12 @@ fn run_tui() -> anyhow::Result<()> {
 
     let app = App::new(engine, library, tx);
     let result = tui::run(app, rx, Arc::clone(&stop));
+    #[cfg(windows)]
+    if let Ok(mut guard) = emitter_shared.lock() {
+        if let Some(handle) = guard.smtc.take() {
+            handle.shutdown();
+        }
+    }
     stop.store(true, Ordering::Release);
     let _ = input_handle.join();
     result
