@@ -528,3 +528,4 @@ mod tests {
         assert!(parse_country("USA").is_none());
     }
 }
+pub mod discovery;
