@@ -128,3 +128,10 @@ Press `/` and search for songs, or try `album: Discovery`, `artist: Daft Punk`,
 `playlist: chill` (curated) and `community: synthwave` (user playlists).
 Enter opens an artist's popular tracks and discography or browses a collection.
 Use Esc to return to results, or s in a collection to save it.
+
+### Visuals (0.1.6)
+
+Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
+`v` opens the current cover and a live 12-band spectrum. Press Esc to return.
+Artwork uses true-color half blocks and is fetched only in visual mode.
+Tracks without a supported remote cover show the Groove wordmark.
