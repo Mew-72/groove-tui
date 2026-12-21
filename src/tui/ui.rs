@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+use groove_lib::feed::discovery::Hit;
 use super::theme;
 use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab, format_time};
 
@@ -357,7 +358,7 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
     let title = if app.search_loading {
         format!(" Searching \"{}\"… ", app.last_search_query)
     } else if !app.search_results.is_empty() {
-        format!(" Results ({}) ", app.search_results.len())
+        format!(" {} ({}) ", app.last_search_query, app.search_results.len())
     } else {
         " Results ".to_string()
     };
@@ -396,7 +397,7 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
         );
     } else if app.search_results.is_empty() {
         let hint = if app.last_search_query.is_empty() {
-            "Type a query and press Enter."
+            "Search songs or use album:, artist:, playlist: or community:"
         } else {
             "No results found."
         };
@@ -415,7 +416,12 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
             .iter()
             .enumerate()
             .map(|(idx, t)| {
-                track_list_item(t, app, inner.width, None, !app.search_focused && idx == sel)
+                match t {
+                    Hit::Song(song) => track_list_item(song, app, inner.width, None, !app.search_focused && idx == sel),
+                    Hit::Artist(_, name) => ListItem::new(format!("  [Artist] {name}")),
+                    Hit::Album(a) => ListItem::new(format!("  [Album] {} · {} {}", a.title, a.artist, a.year.map(|y| y.to_string()).unwrap_or_default())),
+                    Hit::Playlist(p) => ListItem::new(format!("  [Playlist] {} · {}", p.title, p.artist)),
+                }
             })
             .collect();
         let mut state = ListState::default();

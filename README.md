@@ -121,3 +121,10 @@ Press `N` to play a selection next, or `J` / `K` to move an Upcoming entry down 
 `S` shuffles Upcoming and enables shuffle for newly started collections. Turning it off
 keeps the present order. A normal exit saves the current track, position, queue, history,
 volume, shuffle and repeat in session.json beside the library. Press Space to resume.
+
+### Discovery (0.1.5)
+
+Press `/` and search for songs, or try `album: Discovery`, `artist: Daft Punk`,
+`playlist: chill` (curated) and `community: synthwave` (user playlists).
+Enter opens an artist's popular tracks and discography or browses a collection.
+Use Esc to return to results, or s in a collection to save it.

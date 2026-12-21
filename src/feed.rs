@@ -286,6 +286,32 @@ fn to_ipc_error(what: &str, error: rustypipe::error::Error) -> IpcError {
     }
 }
 
+thread_local! {
+    static IN_REQUEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The panic hook runs before catch_unwind. A handled request failure must not
+/// shut down the terminal from a background worker.
+pub fn handling_request() -> bool {
+    IN_REQUEST.get()
+}
+
+// RustyPipe 0.11.4 unwraps failed HTTP requests in new_visitor_data.
+pub(crate) fn request<T>(run: impl FnOnce() -> T) -> Result<T, IpcError> {
+    let previous = IN_REQUEST.replace(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    IN_REQUEST.set(previous);
+    result.map_err(|_| IpcError::with_kind(ErrorKind::Network,
+        "YouTube Music unavailable. Check your connection and retry."))
+}
+
+#[test]
+fn failed_request_returns_error_and_clears_guard() {
+    assert!(request(|| panic!("simulated provider failure")).is_err());
+    assert!(!handling_request());
+    assert_eq!(request(|| 42).unwrap(), 42);
+}
+
 /// Runs one RustyPipe future on a throwaway current-thread runtime (call from a
 /// background worker thread), bounded by [`FETCH_TIMEOUT`].
 fn block_on<T>(what: &str, fut: impl Future<Output = Result<T, rustypipe::error::Error>>) -> Result<T, IpcError> {
@@ -293,12 +319,12 @@ fn block_on<T>(what: &str, fut: impl Future<Output = Result<T, rustypipe::error:
         .enable_all()
         .build()
         .map_err(|e| IpcError::new(format!("could not start the feed runtime: {e}")))?;
-    rt.block_on(async {
+    request(|| rt.block_on(async {
         match tokio::time::timeout(FETCH_TIMEOUT, fut).await {
             Ok(result) => result.map_err(|e| to_ipc_error(what, e)),
             Err(_) => Err(IpcError::with_kind(ErrorKind::Network, format!("YouTube Music {what}: timed out"))),
         }
-    })
+    }))?
 }
 
 // ---------------------------------------------------------------------------
@@ -528,3 +554,4 @@ mod tests {
         assert!(parse_country("USA").is_none());
     }
 }
+pub mod discovery;
