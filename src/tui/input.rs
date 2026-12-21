@@ -151,6 +151,28 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) {
             }
             _ => {}
         },
+        Modal::LocalFolders { selected } => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => app.modal = Modal::None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                if !app.lib.local_folders.is_empty() {
+                    *selected = (*selected + 1).min(app.lib.local_folders.len() - 1);
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                *selected = selected.saturating_sub(1);
+            }
+            KeyCode::Char('a') | KeyCode::Char('n') => {
+                app.open_add_local_folder();
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                app.remove_selected_local_folder();
+            }
+            KeyCode::Char('r') => {
+                app.spawn_local_scan();
+                app.set_toast("Rescanning local folders...", false);
+            }
+            _ => {}
+        },
         Modal::Prompt { input, .. } => match key.code {
             KeyCode::Esc => app.modal = Modal::None,
             KeyCode::Enter => app.confirm_prompt(),
@@ -392,6 +414,12 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
                 input: String::new(),
             };
         }
+        KeyCode::Char('F') => {
+            app.open_add_local_folder();
+        }
+        KeyCode::Char('M') => {
+            app.open_local_folders();
+        }
         KeyCode::Char('R') => {
             if let Some(pl) = app.selected_playlist().cloned() {
                 app.modal = Modal::Prompt {
@@ -402,7 +430,9 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('d') => match app.lib_pane {
             LibraryPane::Sidebar => {
-                if let Some(pl) = app.selected_playlist().cloned() {
+                if app.lib_sidebar_selected == 2 {
+                    app.open_local_folders();
+                } else if let Some(pl) = app.selected_playlist().cloned() {
                     match app.library.delete_playlist(&pl.id) {
                         Ok(updated) => {
                             app.lib = updated;

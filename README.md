@@ -8,7 +8,8 @@ Groove TUI replaces the earlier Tauri / Svelte / WebView2 desktop frontend to dr
 
 - **Home**: Browse Charts and New Releases with album drill-down.
 - **Search**: Query tracks with clear YouTube Music vs. YouTube source tags.
-- **Library**: Manage Liked tracks, Recent history, and custom playlists (create, rename, delete, add/remove tracks).
+- **Library**: Manage Liked tracks, Recent history, Local music folders, and custom playlists (create, rename, delete, add/remove tracks).
+- **Local Files Playback**: Scan local folders recursively for MP3, M4A, FLAC, WAV, OGG, AAC, ALAC, AIFF, and CAF files with embedded tags and duration read via Symphonia. Press `F` to add a folder and `M` to manage folders in Library.
 - **Queue**: Inspect and manage the upcoming queue, and save it as a new playlist.
 - **Lyrics**: Synced LRC and plain lyrics with live timing offset adjustment.
 - **Media Keys**: Windows SMTC integration with graceful fallback when unavailable or on non-Windows platforms.
@@ -19,9 +20,9 @@ Groove TUI replaces the earlier Tauri / Svelte / WebView2 desktop frontend to dr
 - **Rust** (stable toolchain via `rustup`).
   - **Linux**: Install ALSA development headers (`libasound2-dev` and `pkg-config`).
   - **Windows**: MSVC toolchain with Visual Studio C++ Build Tools and a Windows SDK.
-- **Audio resolution tools**:
-  - **Windows**: Place `yt-dlp.exe` and `deno.exe` in `tools/` (git-ignored). `yt-dlp` resolves audio stream URLs and uses Deno for YouTube's player scripts.
-  - **Linux / macOS**: Ensure `yt-dlp` is available on your `PATH`.
+- **Audio resolution tools (`yt-dlp` & `deno`)**:
+  - Automatically downloaded on first use into the app data `tools/` folder — no manual setup required.
+  - Existing binaries in `./tools/` (git-ignored) or on your `PATH` are still respected and preferred.
 - **Optional cookies**: Place `tools/cookies.txt` (git-ignored) to authenticate automatically if YouTube presents a bot-check prompt.
 
 ## Build & Run
@@ -62,11 +63,13 @@ cargo run --release
 | --- | --- |
 | `Enter` | Play selected item / open album / submit |
 | `a` | Append selected track to queue |
-| `g` | Start song radio from selected track |
+| `g` | Start song radio from selected track (YouTube tracks) |
 | `p` | Add selected track to a playlist |
 | `n` | New playlist (Library) |
+| `F` | Add local music folder (Library) |
+| `M` | Manage local music folders (Library) |
 | `R` | Rename playlist (Library) |
-| `d` | Delete playlist / remove track from playlist or upcoming queue |
+| `d` | Delete playlist / manage Local folders / remove track from playlist or upcoming queue |
 | `c` | Clear recent (Library) or clear upcoming (Queue) |
 | `s` | Save upcoming queue as a playlist (Queue) |
 | `[` / `]` | Adjust lyric sync offset by -250 ms / +250 ms (Lyrics) |

@@ -9,6 +9,7 @@ pub const SUBTLE: Color = Color::Gray;
 pub const HEART: Color = Color::LightRed;
 pub const YT_COLOR: Color = Color::Yellow;
 pub const YTM_COLOR: Color = Color::Cyan;
+pub const LOCAL_COLOR: Color = Color::LightMagenta;
 pub const PLAYING_COLOR: Color = Color::Green;
 pub const PAUSED_COLOR: Color = Color::Yellow;
 pub const LOADING_COLOR: Color = Color::Cyan;
@@ -74,6 +75,10 @@ pub fn badge_yt() -> Style {
 
 pub fn badge_ytm() -> Style {
     Style::default().fg(YTM_COLOR).add_modifier(Modifier::BOLD)
+}
+
+pub fn badge_local() -> Style {
+    Style::default().fg(LOCAL_COLOR).add_modifier(Modifier::BOLD)
 }
 
 pub fn status_style(status: PlayerStatus) -> Style {

@@ -27,6 +27,7 @@ const LIBRARY_VERSION: u32 = 1;
 
 const ERR_BLANK_NAME: &str = "A playlist needs a name";
 const ERR_UNKNOWN_ID: &str = "That playlist no longer exists";
+const ERR_EMPTY_FOLDER: &str = "A folder path cannot be empty";
 
 /// A liked song. `added_at` is unix milliseconds.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +82,8 @@ pub struct Library {
     pub playlists: Vec<Playlist>,
     #[serde(default)]
     pub recent: Vec<RecentEntry>,
+    #[serde(default)]
+    pub local_folders: Vec<String>,
 }
 
 /// The on-disk representation: the library plus a format version. The IPC payload never
@@ -255,6 +258,39 @@ impl Library {
         self.recent.clear();
         true
     }
+
+    /// Adds a local music folder path. Returns `Ok(true)` if added, `Ok(false)` if already
+    /// present (case-insensitive on Windows, exact on non-Windows). Errors on blank input.
+    pub fn add_local_folder(&mut self, path: &str) -> Result<bool, IpcError> {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return Err(IpcError::with_kind(ErrorKind::Other, ERR_EMPTY_FOLDER));
+        }
+        if self.local_folders.iter().any(|existing| folder_eq(existing, clean)) {
+            return Ok(false);
+        }
+        self.local_folders.push(clean.to_string());
+        Ok(true)
+    }
+
+    /// Removes a matching local music folder path. Returns `true` if removed.
+    pub fn remove_local_folder(&mut self, path: &str) -> bool {
+        let clean = path.trim();
+        let before = self.local_folders.len();
+        self.local_folders.retain(|existing| !folder_eq(existing, clean));
+        self.local_folders.len() != before
+    }
+}
+
+fn folder_eq(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
 }
 
 /// De-duplicates tracks by id, keeping the first occurrence. Mirrors `uniqueTracks`.
@@ -384,6 +420,20 @@ impl LibraryStore {
     pub fn clear_recent(&self) -> Result<Library, IpcError> {
         self.mutate(|lib| {
             lib.clear_recent();
+            Ok(())
+        })
+    }
+
+    pub fn add_local_folder(&self, path: &str) -> Result<Library, IpcError> {
+        self.mutate(|lib| {
+            lib.add_local_folder(path)?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_local_folder(&self, path: &str) -> Result<Library, IpcError> {
+        self.mutate(|lib| {
+            lib.remove_local_folder(path);
             Ok(())
         })
     }
@@ -709,5 +759,48 @@ mod tests {
         // The in-memory/IPC payload has no version.
         let ipc = serde_json::to_value(store.snapshot()).unwrap();
         assert!(!ipc.as_object().unwrap().contains_key("version"));
+    }
+
+    // ---- local folders ----
+
+    #[test]
+    fn add_and_remove_local_folders() {
+        let mut lib = Library::default();
+        assert!(lib.add_local_folder("  /music/rock  ").unwrap());
+        assert_eq!(lib.local_folders, vec!["/music/rock"]);
+        // Duplicate is ignored.
+        assert!(!lib.add_local_folder("/music/rock").unwrap());
+        assert_eq!(lib.local_folders.len(), 1);
+        // Removing present folder returns true; removing again returns false.
+        assert!(lib.remove_local_folder("  /music/rock  "));
+        assert!(!lib.remove_local_folder("/music/rock"));
+        assert!(lib.local_folders.is_empty());
+    }
+
+    #[test]
+    fn add_local_folder_rejects_blank() {
+        let mut lib = Library::default();
+        let err = lib.add_local_folder("   ").unwrap_err();
+        assert_eq!(err.message, ERR_EMPTY_FOLDER);
+        assert_eq!(err.kind, ErrorKind::Other);
+        assert!(lib.local_folders.is_empty());
+    }
+
+    #[test]
+    fn old_file_without_local_folders_defaults_empty() {
+        let old = br#"{"version":1,"liked":[],"playlists":[],"recent":[]}"#;
+        let stored: StoredLibrary = serde_json::from_slice(old).unwrap();
+        assert!(stored.library.local_folders.is_empty());
+    }
+
+    #[test]
+    fn local_folders_round_trip_through_store() {
+        let dir = TempDir::new("local-folders");
+        let store = LibraryStore::open(dir.file());
+        store.add_local_folder("/music/a").unwrap();
+        store.add_local_folder("/music/b").unwrap();
+        store.remove_local_folder("/music/a").unwrap();
+        let reopened = LibraryStore::open(dir.file()).snapshot();
+        assert_eq!(reopened.local_folders, vec!["/music/b"]);
     }
 }

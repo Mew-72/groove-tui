@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::errors::ErrorKind;
 
+pub const LOCAL_ID_PREFIX: &str = "local:";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Track {
-    /// YouTube video id.
+    /// YouTube video id, or `local:<path>` for local audio files.
     pub id: String,
     pub title: String,
     /// Artists (YouTube Music) or channel name (YouTube), joined with ", ".
@@ -17,6 +19,27 @@ pub struct Track {
     pub cover_url: Option<String>,
     /// true for regular YouTube results, false for YouTube Music songs.
     pub from_youtube: bool,
+}
+
+impl Track {
+    pub fn is_local(&self) -> bool {
+        self.id.starts_with(LOCAL_ID_PREFIX)
+    }
+
+    pub fn local_path(&self) -> Option<&str> {
+        self.id.strip_prefix(LOCAL_ID_PREFIX)
+    }
+
+    pub fn local(path: &str, title: String, artists: String, duration_secs: Option<u32>) -> Self {
+        Self {
+            id: format!("{LOCAL_ID_PREFIX}{path}"),
+            title,
+            artists,
+            duration_secs,
+            cover_url: None,
+            from_youtube: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

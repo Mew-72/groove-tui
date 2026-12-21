@@ -40,7 +40,7 @@ use crate::audio::AudioEngine;
 use crate::errors::{classify, IpcError};
 use crate::queue::{QueueState, Transition};
 use crate::resample::StreamResampler;
-use crate::source::StreamSource;
+use crate::source::{DownloadHandle, StreamSource};
 use crate::types::{
     LevelEvent, PlayerSnapshot, PlayerStateEvent, PlayerStatus, PositionEvent, QueueEvent,
     RepeatMode, Track,
@@ -225,7 +225,12 @@ impl PlayerEngine {
     fn prefetch_next(self: &Arc<Self>) {
         let next = {
             let inner = self.inner.lock().unwrap();
-            inner.queue.upcoming.first().map(|t| t.id.clone())
+            inner
+                .queue
+                .upcoming
+                .first()
+                .filter(|t| !t.is_local())
+                .map(|t| t.id.clone())
         };
         if let Some(id) = next {
             thread::spawn(move || {
@@ -247,9 +252,21 @@ impl PlayerEngine {
         self.emit_state(&inner);
     }
 
-    /// The streaming decode loop: resolve URL, open a progressive source, decode into the
+    /// The streaming decode loop: resolve URL (or open local file), decode into the
     /// ring buffer, honoring seeks via a changed load token, until EOF or cancellation.
     fn stream_and_decode(self: &Arc<Self>, track: Track, start_secs: f64, token: u64) {
+        if let Some(local_path) = track.local_path() {
+            if token != self.load_token.load(Ordering::Acquire) {
+                return;
+            }
+            if let Err(e) = self.decode_from_local(local_path, &track, start_secs, token) {
+                if token == self.load_token.load(Ordering::Acquire) {
+                    self.fail(token, e);
+                }
+            }
+            return;
+        }
+
         // 1. Resolve URL (with one 403 retry using a fresh, force-ipv4 URL).
         let url = match ytdlp::resolve_stream_url(&track.id, false) {
             Ok(u) => u,
@@ -280,6 +297,25 @@ impl PlayerEngine {
         }
     }
 
+    /// Decodes a local audio file into the ring buffer.
+    fn decode_from_local(
+        self: &Arc<Self>,
+        local_path: &str,
+        track: &Track,
+        start_secs: f64,
+        token: u64,
+    ) -> Result<(), String> {
+        let path = std::path::Path::new(local_path);
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("Could not open local file '{local_path}': {e}"))?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(&ext.to_ascii_lowercase());
+        }
+        self.decode_stream(mss, hint, None, track, start_secs, token)
+    }
+
     /// Decodes one URL into the ring buffer. Returns Err(message) on a real failure; returns
     /// Ok(()) at the end of the track or when a newer load superseded this one.
     ///
@@ -299,10 +335,23 @@ impl PlayerEngine {
         let mut hint = Hint::new();
         hint.with_extension(extension);
 
+        self.decode_stream(mss, hint, Some(&handle), track, start_secs, token)
+    }
+
+    /// Shared Symphonia decode loop for both remote progressive streams and local files.
+    fn decode_stream(
+        self: &Arc<Self>,
+        mss: MediaSourceStream,
+        hint: Hint,
+        handle: Option<&DownloadHandle>,
+        track: &Track,
+        start_secs: f64,
+        token: u64,
+    ) -> Result<(), String> {
         let probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
             .map_err(|e| {
-                if let Some(msg) = handle.take_error() {
+                if let Some(msg) = handle.and_then(|h| h.take_error()) {
                     msg
                 } else {
                     format!("Could not identify the audio format: {e}")
@@ -341,7 +390,9 @@ impl PlayerEngine {
 
         loop {
             if token != self.load_token.load(Ordering::Acquire) {
-                handle.cancel();
+                if let Some(h) = handle {
+                    h.cancel();
+                }
                 return Ok(());
             }
 
@@ -392,7 +443,7 @@ impl PlayerEngine {
                     continue;
                 }
                 Err(e) => {
-                    if let Some(msg) = handle.take_error() {
+                    if let Some(msg) = handle.and_then(|h| h.take_error()) {
                         return Err(msg);
                     }
                     return Err(format!("Error reading an audio packet: {e}"));
@@ -458,7 +509,9 @@ impl PlayerEngine {
                 Push::Done => {}
                 Push::Seek => {} // the seek is taken at the top of the loop
                 Push::Stale => {
-                    handle.cancel();
+                    if let Some(h) = handle {
+                        h.cancel();
+                    }
                     return Ok(());
                 }
             }

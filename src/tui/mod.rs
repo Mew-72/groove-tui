@@ -5,6 +5,7 @@ pub mod theme;
 pub mod ui;
 
 use std::io::{self, Stdout};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use crossterm::terminal::{
 use groove_lib::errors::IpcError;
 use groove_lib::feed;
 use groove_lib::library::{Library, LibraryStore, Playlist, PlaylistKind};
+use groove_lib::local;
 use groove_lib::lrc::{self, LrcLine};
 use groove_lib::player::PlayerEngine;
 use groove_lib::types::{
@@ -115,6 +117,7 @@ pub enum PromptKind {
     NewPlaylist,
     RenamePlaylist { id: String },
     SaveQueueAsPlaylist,
+    AddLocalFolder,
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +125,7 @@ pub enum Modal {
     None,
     Help,
     AddToPlaylist { track: Track, selected: usize },
+    LocalFolders { selected: usize },
     Prompt { kind: PromptKind, input: String },
 }
 
@@ -130,8 +134,13 @@ pub enum AppEvent {
     State(PlayerStateEvent),
     Position(PositionEvent),
     Error(PlayerErrorEvent),
+    Status(String),
     Queue(QueueEvent),
     Library(Library),
+    LocalScanned {
+        tracks: Vec<Track>,
+        folder_count: usize,
+    },
     ChartsLoaded(Result<Vec<Track>, IpcError>),
     NewReleasesLoaded(Result<Vec<FeedAlbum>, IpcError>),
     AlbumLoaded {
@@ -174,6 +183,8 @@ pub struct App {
 
     // Library mirror
     pub lib: Library,
+    pub local_tracks: Vec<Track>,
+    pub local_scanning: bool,
 
     // Global UI state
     pub tab: Tab,
@@ -208,7 +219,7 @@ pub struct App {
 
     // Library state
     pub lib_pane: LibraryPane,
-    /// 0 = Liked, 1 = Recent, 2.. = playlists[idx - 2]
+    /// 0 = Liked, 1 = Recent, 2 = Local, 3.. = playlists[idx - 3]
     pub lib_sidebar_selected: usize,
     pub lib_track_selected: usize,
 
@@ -245,6 +256,8 @@ impl App {
             volume: default_volume,
             level: 0.0,
             lib,
+            local_tracks: Vec::new(),
+            local_scanning: false,
             tab: Tab::Home,
             should_quit: false,
             dirty: true,
@@ -311,12 +324,12 @@ impl App {
     }
 
     pub fn sidebar_count(&self) -> usize {
-        2 + self.lib.playlists.len()
+        3 + self.lib.playlists.len()
     }
 
     pub fn selected_playlist(&self) -> Option<&Playlist> {
-        if self.lib_sidebar_selected >= 2 {
-            self.lib.playlists.get(self.lib_sidebar_selected - 2)
+        if self.lib_sidebar_selected >= 3 {
+            self.lib.playlists.get(self.lib_sidebar_selected - 3)
         } else {
             None
         }
@@ -326,10 +339,11 @@ impl App {
         match self.lib_sidebar_selected {
             0 => self.lib.liked.iter().map(|e| e.track.clone()).collect(),
             1 => self.lib.recent.iter().map(|e| e.track.clone()).collect(),
+            2 => self.local_tracks.clone(),
             i => self
                 .lib
                 .playlists
-                .get(i - 2)
+                .get(i - 3)
                 .map(|p| p.tracks.clone())
                 .unwrap_or_default(),
         }
@@ -380,9 +394,35 @@ impl App {
         if let Modal::AddToPlaylist { selected, .. } = &mut self.modal {
             *selected = clamp_index(*selected, self.lib.playlists.len());
         }
+        if let Modal::LocalFolders { selected } = &mut self.modal {
+            *selected = clamp_index(*selected, self.lib.local_folders.len());
+        }
     }
 
     // ---- backend async fetches -------------------------------------------------------
+
+    pub fn spawn_local_scan(&mut self) {
+        let folders = self.lib.local_folders.clone();
+        if folders.is_empty() {
+            self.local_tracks.clear();
+            self.local_scanning = false;
+            self.clamp_selections();
+            self.dirty = true;
+            return;
+        }
+        self.local_scanning = true;
+        self.dirty = true;
+
+        let folder_count = folders.len();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let tracks = local::scan_folders(&folders);
+            let _ = tx.send(AppEvent::LocalScanned {
+                tracks,
+                folder_count,
+            });
+        });
+    }
 
     pub fn fetch_home_if_needed(&mut self) {
         if self.home_fetched {
@@ -441,6 +481,10 @@ impl App {
     }
 
     pub fn spawn_radio(&mut self, seed: Track) {
+        if seed.is_local() {
+            self.set_toast("Radio is only available for YouTube tracks", false);
+            return;
+        }
         let seed_title = seed.title.clone();
         self.set_toast(format!("Loading radio for {}…", seed_title), false);
 
@@ -589,6 +633,38 @@ impl App {
         }
     }
 
+    pub fn open_add_local_folder(&mut self) {
+        self.modal = Modal::Prompt {
+            kind: PromptKind::AddLocalFolder,
+            input: String::new(),
+        };
+        self.dirty = true;
+    }
+
+    pub fn open_local_folders(&mut self) {
+        self.modal = Modal::LocalFolders { selected: 0 };
+        self.dirty = true;
+    }
+
+    pub fn remove_selected_local_folder(&mut self) {
+        let selected = match &self.modal {
+            Modal::LocalFolders { selected } => *selected,
+            _ => return,
+        };
+        let Some(folder) = self.lib.local_folders.get(selected).cloned() else {
+            return;
+        };
+        match self.library.remove_local_folder(&folder) {
+            Ok(updated) => {
+                self.lib = updated;
+                self.clamp_selections();
+                self.spawn_local_scan();
+                self.set_toast(format!("Removed folder: {folder}"), false);
+            }
+            Err(e) => self.set_toast(e.message, true),
+        }
+    }
+
     pub fn confirm_prompt(&mut self) {
         let (kind, input) = match &self.modal {
             Modal::Prompt { kind, input } => (kind.clone(), input.clone()),
@@ -600,7 +676,7 @@ impl App {
                 match self.library.create_playlist(&input, Vec::new(), PlaylistKind::User) {
                     Ok(updated) => {
                         self.lib = updated;
-                        self.lib_sidebar_selected = 2; // newly created goes to index 0 of playlists
+                        self.lib_sidebar_selected = 3; // newly created goes to index 0 of playlists
                         self.lib_track_selected = 0;
                         self.clamp_selections();
                         self.set_toast("Playlist created", false);
@@ -630,6 +706,29 @@ impl App {
                         self.lib = updated;
                         self.clamp_selections();
                         self.set_toast(format!("Saved {count} tracks to playlist"), false);
+                    }
+                    Err(e) => self.set_toast(e.message, true),
+                }
+            }
+            PromptKind::AddLocalFolder => {
+                let clean = local::normalize_folder_path(&input);
+                if clean.is_empty() {
+                    self.set_toast("Folder path cannot be empty", true);
+                    return;
+                }
+                if !Path::new(&clean).is_dir() {
+                    self.set_toast(format!("Folder not found: {clean}"), true);
+                    return;
+                }
+                match self.library.add_local_folder(&clean) {
+                    Ok(updated) => {
+                        self.lib = updated;
+                        self.tab = Tab::Library;
+                        self.lib_sidebar_selected = 2;
+                        self.lib_track_selected = 0;
+                        self.clamp_selections();
+                        self.spawn_local_scan();
+                        self.set_toast("Added folder & scanning...", false);
                     }
                     Err(e) => self.set_toast(e.message, true),
                 }
@@ -681,6 +780,11 @@ impl App {
             AppEvent::Error(ev) => {
                 self.set_toast(ev.message, true);
             }
+            AppEvent::Status(msg) => {
+                let lower = msg.to_lowercase();
+                let is_error = lower.contains("failed") || lower.contains("could not");
+                self.set_toast(msg, is_error);
+            }
             AppEvent::Queue(ev) => {
                 self.upcoming = ev.upcoming;
                 self.history = ev.history;
@@ -690,6 +794,22 @@ impl App {
             AppEvent::Library(lib) => {
                 self.lib = lib;
                 self.clamp_selections();
+                self.dirty = true;
+            }
+            AppEvent::LocalScanned {
+                tracks,
+                folder_count,
+            } => {
+                let count = tracks.len();
+                self.local_tracks = tracks;
+                self.local_scanning = false;
+                self.clamp_selections();
+                if folder_count > 0 {
+                    self.set_toast(
+                        format!("Loaded {count} local song(s) from {folder_count} folder(s)"),
+                        false,
+                    );
+                }
                 self.dirty = true;
             }
             AppEvent::ChartsLoaded(result) => {
@@ -738,7 +858,9 @@ impl App {
                         self.search_error = None;
                         self.search_selected = 0;
                         if let Some(first) = self.search_results.first() {
-                            ytdlp::prefetch_stream_url(&first.id);
+                            if !first.is_local() {
+                                ytdlp::prefetch_stream_url(&first.id);
+                            }
                         }
                     }
                     Err(msg) => self.search_error = Some(msg),
@@ -869,6 +991,9 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
     let mut terminal = init_terminal()?;
     let run_res = (|| -> anyhow::Result<()> {
         app.fetch_home_if_needed();
+        if !app.lib.local_folders.is_empty() {
+            app.spawn_local_scan();
+        }
         app.dirty = true;
 
         if app.status == PlayerStatus::Playing {

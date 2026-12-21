@@ -5,6 +5,7 @@ pub mod audio;
 pub mod errors;
 pub mod feed;
 pub mod library;
+pub mod local;
 pub mod lrc;
 pub mod lyrics;
 pub mod paths;

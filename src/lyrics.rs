@@ -245,6 +245,9 @@ pub fn fetch_lyrics(track: &Track) -> LyricsPayload_Option {
     if let Some(payload) = fetch_lrclib(track) {
         return Some(payload);
     }
+    if track.is_local() {
+        return None;
+    }
     // LRCLIB found nothing: fall back to YouTube Music plain lyrics.
     crate::ytdlp::fetch_plain_lyrics(&track.id)
 }

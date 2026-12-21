@@ -174,10 +174,15 @@ fn print_usage() {
 }
 
 fn run_tui() -> anyhow::Result<()> {
-    ytdlp::spawn_self_update();
-
     let library = Arc::new(LibraryStore::open(paths::data_dir().join("library.json")));
     let (tx, rx) = mpsc::channel::<AppEvent>();
+
+    let status_tx = tx.clone();
+    ytdlp::set_status_callback(Arc::new(move |msg| {
+        let _ = status_tx.send(AppEvent::Status(msg));
+    }));
+    ytdlp::spawn_self_update();
+
     let emitter_shared = Arc::new(Mutex::new(EmitterShared::default()));
 
     let emitter = Arc::new(ChannelEmitter {

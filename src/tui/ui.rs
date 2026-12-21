@@ -463,7 +463,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
     let sb_inner = sidebar_block.inner(cols[0]);
     f.render_widget(sidebar_block, cols[0]);
 
-    let mut sb_items: Vec<ListItem> = Vec::with_capacity(3 + app.lib.playlists.len());
+    let mut sb_items: Vec<ListItem> = Vec::with_capacity(4 + app.lib.playlists.len());
     let liked_text = format!("♥ Liked ({})", app.lib.liked.len());
     sb_items.push(if sidebar_focused && app.lib_sidebar_selected == 0 {
         ListItem::new(Line::from(Span::styled(liked_text, theme::selected_row())))
@@ -482,7 +482,21 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
             Span::raw(format!("Recent ({})", app.lib.recent.len())),
         ]))
     });
-    // Visual non-selectable divider at visual row 2.
+    let local_count = if app.local_scanning {
+        "…".to_string()
+    } else {
+        app.local_tracks.len().to_string()
+    };
+    let local_text = format!("♫ Local ({local_count})");
+    sb_items.push(if sidebar_focused && app.lib_sidebar_selected == 2 {
+        ListItem::new(Line::from(Span::styled(local_text, theme::selected_row())))
+    } else {
+        ListItem::new(Line::from(vec![
+            Span::styled("♫ ", theme::badge_local()),
+            Span::raw(format!("Local ({local_count})")),
+        ]))
+    });
+    // Visual non-selectable divider at visual row 3.
     let divider_w = sb_inner.width.saturating_sub(2) as usize;
     let label = " Playlists ";
     let dashes = divider_w.saturating_sub(label.len());
@@ -500,7 +514,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
         };
         let max_name = (sb_inner.width as usize).saturating_sub(8);
         let name = truncate(&pl.name, max_name);
-        if sidebar_focused && app.lib_sidebar_selected == p_idx + 2 {
+        if sidebar_focused && app.lib_sidebar_selected == p_idx + 3 {
             let text = format!("{icon}{name} ({})", pl.tracks.len());
             sb_items.push(ListItem::new(Line::from(Span::styled(
                 text,
@@ -515,7 +529,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let mut sb_state = ListState::default();
-    let visual_sel = if app.lib_sidebar_selected < 2 {
+    let visual_sel = if app.lib_sidebar_selected < 3 {
         app.lib_sidebar_selected
     } else {
         app.lib_sidebar_selected + 1
@@ -543,8 +557,20 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
             app.lib.recent.iter().map(|e| e.track.clone()).collect::<Vec<_>>(),
             true,
         ),
+        2 => {
+            let title = if app.local_scanning {
+                " Scanning local folders... ".to_string()
+            } else {
+                format!(
+                    " Local Music — {} folder(s), {} song(s) ",
+                    app.lib.local_folders.len(),
+                    app.local_tracks.len()
+                )
+            };
+            (title, app.local_tracks.clone(), false)
+        }
         i => {
-            if let Some(pl) = app.lib.playlists.get(i - 2) {
+            if let Some(pl) = app.lib.playlists.get(i - 3) {
                 (
                     format!(" {} ({}) ", pl.name, pl.tracks.len()),
                     pl.tracks.clone(),
@@ -578,12 +604,15 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
         let msg = match app.lib_sidebar_selected {
             0 => "No liked songs yet — press f on any track.",
             1 => "Nothing played recently.",
+            2 if app.local_scanning => "Scanning local music folders...",
+            2 => "No local songs yet. Press F to add a music folder (e.g. C:\\Users\\You\\Music).",
             _ => "Empty playlist — press p on any track to add it.",
         };
         f.render_widget(
             Paragraph::new(msg)
                 .style(theme::muted())
-                .alignment(Alignment::Center),
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
             tr_inner,
         );
         return;
@@ -872,11 +901,8 @@ fn render_now_playing(f: &mut Frame, app: &App, area: Rect) {
     let info_line = match &app.current_track {
         Some(track) => {
             let liked = app.lib.is_liked(&track.id);
-            let badge = if track.from_youtube {
-                Span::styled("[YT] ", theme::badge_yt())
-            } else {
-                Span::styled("[YTM] ", theme::badge_ytm())
-            };
+            let (badge_text, badge_style) = track_badge(track);
+            let badge = Span::styled(badge_text, badge_style);
             let title = truncate(&track.title, info_w / 2 + 12);
             let rem = info_w.saturating_sub(title.chars().count() + 12);
             let artist = truncate(&track.artists, rem);
@@ -993,9 +1019,11 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
             ("h/l", "Pane"),
             ("Enter", "Play"),
             ("n", "New"),
+            ("F", "Add Folder"),
+            ("M", "Folders"),
             ("R", "Rename"),
             ("d", "Del/Rm"),
-            ("c", "Clr Recent"),
+            ("c", "Clr"),
             ("?", "Help"),
             ("q", "Quit"),
         ],
@@ -1033,7 +1061,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 24.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 25.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1064,6 +1092,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("g", "Start radio from selected track"),
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),
+                help_row("F / M", "Add / manage local music folders"),
                 help_row("c / s", "Clear recent or upcoming / save queue as playlist"),
                 help_row("[ / ]", "Adjust lyric offset -250ms / +250ms"),
             ];
@@ -1108,13 +1137,86 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 f.render_stateful_widget(list, inner, &mut state);
             }
         }
+        Modal::LocalFolders { selected } => {
+            let h = (app.lib.local_folders.len() as u16 + 6)
+                .clamp(8, 18)
+                .min(area.height.saturating_sub(2));
+            let w = 68.min(area.width.saturating_sub(4));
+            let popup = centered_rect(area, w, h);
+            f.render_widget(Clear, popup);
+
+            let title = format!(" Local Music Folders ({}) ", app.lib.local_folders.len());
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme::border_focused())
+                .title(Line::from(vec![Span::styled(title, theme::title())]));
+            let inner = block.inner(popup);
+            f.render_widget(block, popup);
+
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(1)])
+                .split(inner);
+
+            if app.lib.local_folders.is_empty() {
+                f.render_widget(
+                    Paragraph::new("No music folders added yet.\nPress a to add a folder.")
+                        .style(theme::muted())
+                        .alignment(Alignment::Center),
+                    center_vertically(rows[0], 2),
+                );
+            } else {
+                let max_path = (rows[0].width as usize).saturating_sub(4);
+                let items: Vec<ListItem> = app
+                    .lib
+                    .local_folders
+                    .iter()
+                    .map(|dir| {
+                        let shown = truncate(dir, max_path);
+                        ListItem::new(Line::from(vec![
+                            Span::styled("  ", theme::muted()),
+                            Span::raw(shown),
+                        ]))
+                    })
+                    .collect();
+                let mut state = ListState::default();
+                state.select(Some((*selected).min(app.lib.local_folders.len().saturating_sub(1))));
+                let list = List::new(items).highlight_style(theme::selected_row());
+                f.render_stateful_widget(list, rows[0], &mut state);
+            }
+
+            if rows.len() > 1 {
+                f.render_widget(
+                    Paragraph::new("a Add folder  d Remove  r Rescan  Esc Close")
+                        .style(theme::muted())
+                        .alignment(Alignment::Center),
+                    rows[1],
+                );
+            }
+        }
         Modal::Prompt { kind, input } => {
-            let heading = match kind {
-                PromptKind::NewPlaylist => " New Playlist ",
-                PromptKind::RenamePlaylist { .. } => " Rename Playlist ",
-                PromptKind::SaveQueueAsPlaylist => " Save Queue as Playlist ",
+            let (heading, w, hint) = match kind {
+                PromptKind::NewPlaylist => (
+                    " New Playlist ",
+                    50.min(area.width.saturating_sub(4)),
+                    "Enter confirm · Esc cancel",
+                ),
+                PromptKind::RenamePlaylist { .. } => (
+                    " Rename Playlist ",
+                    50.min(area.width.saturating_sub(4)),
+                    "Enter confirm · Esc cancel",
+                ),
+                PromptKind::SaveQueueAsPlaylist => (
+                    " Save Queue as Playlist ",
+                    50.min(area.width.saturating_sub(4)),
+                    "Enter confirm · Esc cancel",
+                ),
+                PromptKind::AddLocalFolder => (
+                    " Add Music Folder ",
+                    68.min(area.width.saturating_sub(4)),
+                    "Paste or type a folder path (quotes OK) · Enter confirm · Esc cancel",
+                ),
             };
-            let w = 50.min(area.width.saturating_sub(4));
             let h = 5.min(area.height.saturating_sub(2));
             let popup = centered_rect(area, w, h);
             f.render_widget(Clear, popup);
@@ -1139,7 +1241,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
             );
             if rows.len() > 2 {
                 f.render_widget(
-                    Paragraph::new("Enter confirm · Esc cancel")
+                    Paragraph::new(hint)
                         .style(theme::muted())
                         .alignment(Alignment::Right),
                     rows[2],
@@ -1156,6 +1258,16 @@ fn help_row<'a>(key: &'static str, desc: &'static str) -> Line<'a> {
     ])
 }
 
+fn track_badge(track: &Track) -> (&'static str, Style) {
+    if track.is_local() {
+        ("[LOC] ", theme::badge_local())
+    } else if track.from_youtube {
+        ("[YT] ", theme::badge_yt())
+    } else {
+        ("[YTM] ", theme::badge_ytm())
+    }
+}
+
 fn track_list_item<'a>(
     track: &Track,
     app: &App,
@@ -1170,7 +1282,7 @@ fn track_list_item<'a>(
     let is_liked = app.lib.is_liked(&track.id);
 
     let play_prefix = if is_current { "▶ " } else { "  " };
-    let badge_text = if track.from_youtube { "[YT] " } else { "[YTM] " };
+    let (badge_text, badge_style) = track_badge(track);
 
     let dur_str = track
         .duration_secs
@@ -1209,12 +1321,6 @@ fn track_list_item<'a>(
         line.push(' ');
         return ListItem::new(Line::from(Span::styled(line, theme::selected_row())));
     }
-
-    let badge_style = if track.from_youtube {
-        theme::badge_yt()
-    } else {
-        theme::badge_ytm()
-    };
 
     let mut spans = vec![
         Span::styled(
