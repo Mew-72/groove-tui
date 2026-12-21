@@ -1109,6 +1109,7 @@ fn init_terminal() -> anyhow::Result<Terminal<CrosstermBackend<Stdout>>> {
 pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
+        if feed::handling_request() { return; }
         restore_terminal();
         original_hook(panic_info);
     }));
