@@ -975,6 +975,11 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    if let Some(title) = &app.radio_loading {
+        f.render_widget(Paragraph::new(format!(" Loading radio for {title}…")).style(theme::accent()), area);
+        return;
+    }
+
     let hints: &[(&str, &str)] = match app.tab {
         Tab::Home if app.album_view.is_some() => &[
             ("Enter", "Play all from here"),
@@ -988,6 +993,7 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
             ("q", "Quit"),
         ],
         Tab::Home => &[
+            ("F5", "Retry"),
             ("h/l", "Pane"),
             ("Enter", "Play/Open"),
             ("a", "Queue"),
@@ -1100,7 +1106,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("Enter", "Play track / open album / confirm"),
                 help_row("a / N / S", "Enqueue / play next / shuffle"),
                 help_row("J / K", "Move upcoming track down / up"),
-                help_row("g", "Start radio from selected track"),
+                help_row("g", "Radio from selected or playing track"),
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),
                 help_row("F / M / u", "Add / manage / refresh local folders (or F5)"),

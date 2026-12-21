@@ -161,7 +161,8 @@ pub enum AppEvent {
         result: Result<(String, Vec<Track>), String>,
     },
     RadioLoaded {
-        seed_title: String,
+        seed: Track,
+        request_id: u64,
         result: Result<Vec<Track>, IpcError>,
     },
     LyricsLoaded {
@@ -220,7 +221,8 @@ pub struct App {
     pub album_view: Option<(FeedAlbum, Vec<Track>)>,
     pub album_loading: bool,
     pub album_selected: usize,
-    pub home_fetched: bool,
+    pub radio_loading: Option<String>,
+    radio_request: u64,
 
     // Search state
     pub search_input: TextInput,
@@ -304,7 +306,8 @@ impl App {
             album_view: None,
             album_loading: false,
             album_selected: 0,
-            home_fetched: false,
+            radio_loading: None,
+            radio_request: 0,
             search_input: TextInput::new(),
             search_focused: false,
             search_results: Vec::new(),
@@ -479,11 +482,12 @@ impl App {
         });
     }
 
-    pub fn fetch_home_if_needed(&mut self) {
-        if self.home_fetched {
+    pub fn fetch_home(&mut self) {
+        if self.charts_loading || self.releases_loading {
             return;
         }
-        self.home_fetched = true;
+        self.charts_error = None;
+        self.releases_error = None;
         self.charts_loading = true;
         self.releases_loading = true;
         self.dirty = true;
@@ -556,13 +560,20 @@ impl App {
             self.set_toast("Radio is only available for YouTube tracks", false);
             return;
         }
-        let seed_title = seed.title.clone();
-        self.set_toast(format!("Loading radio for {}…", seed_title), false);
+        if self.radio_loading.is_some() {
+            self.set_toast("Radio is already loading", false);
+            return;
+        }
+        self.radio_request += 1;
+        let request_id = self.radio_request;
+        self.radio_loading = Some(seed.title.clone());
+        self.toast = None;
+        self.dirty = true;
 
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result = feed::radio(&seed.id);
-            let _ = tx.send(AppEvent::RadioLoaded { seed_title, result });
+            let _ = tx.send(AppEvent::RadioLoaded { seed, request_id, result });
         });
     }
 
@@ -867,6 +878,10 @@ impl App {
                 self.status_message = ev.message;
                 self.current_track = ev.track;
                 if prev_id != next_id {
+                    if self.radio_loading.take().is_some() {
+                        self.radio_request += 1;
+                        self.set_toast("Track changed. Press g to restart radio", false);
+                    }
                     self.load_art();
                     self.lyrics_requested_for = None;
                     self.lyrics_scroll = 0;
@@ -992,15 +1007,25 @@ impl App {
                     self.set_toast(format!("Playlist failed: {msg}"), true);
                 }
             },
-            AppEvent::RadioLoaded { seed_title, result } => match result {
-                Ok(tracks) if !tracks.is_empty() => {
-                    let count = tracks.len();
-                    self.engine.set_queue(tracks);
-                    self.set_toast(format!("Queued {count} radio tracks from {seed_title}"), false);
+            AppEvent::RadioLoaded { seed, request_id, result } => {
+                if self.radio_request != request_id { return; }
+                self.radio_loading = None;
+                match result {
+                    Ok(mut tracks) if !tracks.is_empty() => {
+                        let count = tracks.len();
+                        let title = seed.title.clone();
+                        if matches!(self.engine.snapshot().status, PlayerStatus::Idle | PlayerStatus::Error) {
+                            tracks.insert(0, seed);
+                            self.engine.play_collection(&tracks, 0);
+                        } else {
+                            self.engine.set_queue(tracks);
+                        }
+                        self.set_toast(format!("Queued {count} radio tracks from {title}"), false);
+                    }
+                    Ok(_) => self.set_toast("No radio tracks found", false),
+                    Err(e) => self.set_toast(format!("Radio failed: {}", e.message), true),
                 }
-                Ok(_) => self.set_toast("No radio tracks found", false),
-                Err(e) => self.set_toast(format!("Radio failed: {}", e.message), true),
-            },
+            }
             AppEvent::LyricsLoaded { track_id, result } => {
                 if self.lyrics_requested_for.as_deref() != Some(track_id.as_str()) {
                     return;
@@ -1116,7 +1141,7 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
 
     let mut terminal = init_terminal()?;
     let run_res = (|| -> anyhow::Result<()> {
-        app.fetch_home_if_needed();
+        app.fetch_home();
         if !app.lib.local_folders.is_empty() {
             app.spawn_local_scan();
         }
