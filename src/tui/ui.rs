@@ -78,7 +78,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
             theme::status_style(app.status),
         ),
         Span::styled("  │  ", theme::muted()),
-        Span::styled("Rpt:", theme::muted()),
+        Span::styled(if app.shuffle { "SHF Rpt:" } else { "Rpt:" }, theme::muted()),
         Span::styled(
             repeat_label,
             if app.repeat == RepeatMode::Off {
@@ -1063,7 +1063,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 26.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 27.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1090,7 +1090,8 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("h/l or ←/→", "Switch pane"),
                 help_row("Esc", "Back / unfocus search / close modal"),
                 help_row("Enter", "Play track / open album / confirm"),
-                help_row("a", "Enqueue selected track"),
+                help_row("a / N / S", "Enqueue / play next / shuffle"),
+                help_row("J / K", "Move upcoming track down / up"),
                 help_row("g", "Start radio from selected track"),
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),

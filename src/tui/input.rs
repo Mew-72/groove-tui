@@ -151,6 +151,37 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.adjust_volume(0.05);
             return;
         }
+        KeyCode::Char('S') => {
+            app.shuffle = !app.shuffle;
+            if app.shuffle { app.shuffle_queue(); }
+            app.set_toast(if app.shuffle { "Shuffle on" } else { "Shuffle off" }, false);
+            return;
+        }
+        KeyCode::Char('N') => {
+            if let Some(track) = app.selected_track() {
+                let selected = (app.tab == Tab::Queue && app.queue_pane == QueuePane::Upcoming)
+                    .then_some(app.upcoming_selected);
+                app.engine.edit_upcoming(|tracks| {
+                    if let Some(index) = selected.filter(|&n| tracks.get(n) == Some(&track)) {
+                        tracks.remove(index);
+                    }
+                    tracks.insert(0, track);
+                });
+                app.set_toast("Playing next", false);
+            }
+            return;
+        }
+        KeyCode::Char('J' | 'K') if app.tab == Tab::Queue && app.queue_pane == QueuePane::Upcoming => {
+            let from = app.upcoming_selected;
+            let to = if key.code == KeyCode::Char('J') { from + 1 } else { from.saturating_sub(1) };
+            app.engine.edit_upcoming(|tracks| {
+                if from < tracks.len() && to < tracks.len() {
+                    tracks.swap(from, to);
+                    app.upcoming_selected = to;
+                }
+            });
+            return;
+        }
         KeyCode::Char('r') => {
             app.cycle_repeat();
             return;

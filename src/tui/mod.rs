@@ -185,6 +185,7 @@ pub struct App {
     pub upcoming: Vec<Track>,
     pub history: Vec<Track>,
     pub repeat: RepeatMode,
+    pub shuffle: bool,
     pub volume: f32,
     pub level: f32,
 
@@ -243,9 +244,14 @@ pub struct App {
 
 impl App {
     pub fn new(engine: Arc<PlayerEngine>, library: Arc<LibraryStore>, tx: Sender<AppEvent>) -> Self {
+        let session = groove_lib::session::Session::read();
+        let default_volume = session.as_ref().map_or(0.8, |s| s.volume.clamp(0.0, 1.0));
+        let shuffle = session.as_ref().is_some_and(|s| s.shuffle);
+        if let Some(saved) = session {
+            engine.restore(saved);
+        }
         let snap = engine.snapshot();
         let lib = library.snapshot();
-        let default_volume = 0.8_f32;
         engine.set_volume(default_volume);
 
         Self {
@@ -260,6 +266,7 @@ impl App {
             upcoming: snap.upcoming,
             history: snap.history,
             repeat: snap.repeat,
+            shuffle,
             volume: default_volume,
             level: 0.0,
             lib,
@@ -558,6 +565,11 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn shuffle_queue(&self) {
+        use rand::seq::SliceRandom;
+        self.engine.edit_upcoming(|tracks| tracks.shuffle(&mut rand::rng()));
+    }
+
     pub fn play_selection(&mut self) {
         let collection = match self.tab {
             Tab::Home => self.album_view.as_ref()
@@ -568,6 +580,7 @@ impl App {
         };
         if let Some((tracks, index)) = collection {
             self.engine.play_collection(tracks, index);
+            if self.shuffle { self.shuffle_queue(); }
         } else if let Some(track) = self.selected_track() {
             self.play_track(track);
         }
@@ -926,6 +939,7 @@ impl App {
                 Ok((title, tracks)) if !tracks.is_empty() => {
                     let total = tracks.len();
                     self.engine.play_collection(&tracks, 0);
+                    if self.shuffle { self.shuffle_queue(); }
                     self.dirty = true;
                     self.tab = Tab::Queue;
                     self.set_toast(format!("Playing \"{title}\" ({total} tracks)"), false);
@@ -1131,5 +1145,11 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
     stop.store(true, Ordering::Release);
     restore_terminal();
     let _ = terminal.show_cursor();
+    let snap = app.engine.snapshot();
+    let saved = groove_lib::session::Session {
+        current: snap.track, upcoming: snap.upcoming, history: snap.history,
+        position: snap.position_secs, volume: app.volume, repeat: snap.repeat, shuffle: app.shuffle,
+    };
+    saved.save()?;
     run_res
 }

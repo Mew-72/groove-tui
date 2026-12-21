@@ -658,10 +658,37 @@ impl PlayerEngine {
         self.emitter.level(&LevelEvent { level: 0.0 });
     }
 
+    pub fn restore(&self, session: crate::session::Session) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.queue.current = session.current;
+        inner.queue.upcoming = session.upcoming;
+        inner.queue.history = session.history;
+        inner.queue.repeat = session.repeat;
+        if let Some(track) = inner.queue.current.as_ref() {
+            inner.duration_secs = track.duration_secs.unwrap_or_default() as f64;
+            inner.base_secs = session.position.max(0.0);
+            inner.status = PlayerStatus::Paused;
+        }
+    }
+
+    pub fn edit_upcoming(&self, edit: impl FnOnce(&mut Vec<Track>)) {
+        let mut inner = self.inner.lock().unwrap();
+        edit(&mut inner.queue.upcoming);
+        self.emit_queue(&inner);
+    }
+
     pub fn resume(self: &Arc<Self>) {
         let mut inner = self.inner.lock().unwrap();
         if inner.status != PlayerStatus::Paused {
             return;
+        }
+        if self.load_token.load(Ordering::Acquire) == 0 {
+            if let Some(track) = inner.queue.current.clone() {
+                let start = inner.base_secs;
+                drop(inner);
+                self.load(track, start);
+                return;
+            }
         }
         self.audio.set_paused(false);
         inner.status = PlayerStatus::Playing;
