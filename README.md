@@ -135,3 +135,13 @@ Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
 `v` opens the current cover and a live 12-band spectrum. Press Esc to return.
 Artwork uses true-color half blocks and is fetched only in visual mode.
 Tracks without a supported remote cover show the Groove wordmark.
+
+### Audio transitions (0.1.7)
+
+Gapless playback is the default. Groove decodes the next source while the tail of
+the current track plays. Press `X` to cycle through 500, 1000 and 1500 ms crossfades
+and back to gapless. Press `L` to toggle adaptive volume leveling. Both preferences
+are saved on normal exit. Changes affect newly decoded audio.
+
+Crossfades shorten for short tracks or late streams. Slow network responses can
+still cause a gap. Encoder padding removal depends on format and decoder support.

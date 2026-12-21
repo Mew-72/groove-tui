@@ -103,6 +103,14 @@ impl QueueState {
         Transition::Play(prev)
     }
 
+    pub fn successor(&self) -> Option<&Track> {
+        match self.repeat {
+            RepeatMode::One => self.current.as_ref(),
+            RepeatMode::All => self.upcoming.first().or(self.current.as_ref()),
+            RepeatMode::Off => self.upcoming.first(),
+        }
+    }
+
     /// End of the current track with the active repeat mode.
     ///
     /// - `one`  -> replay current.

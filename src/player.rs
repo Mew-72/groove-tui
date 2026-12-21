@@ -78,12 +78,20 @@ pub struct PlayerEngine {
     decoding: AtomicU64,
     /// Latest seek target for the live decode loop (newest wins).
     seek_req: Mutex<Option<f64>>,
+    fade_ms: AtomicU64,
+    normalize: AtomicBool,
 }
 
 impl PlayerEngine {
     pub fn new(emitter: Arc<dyn Emitter>) -> anyhow::Result<Arc<Self>> {
         let audio = Arc::new(AudioEngine::new()?);
-        let engine = Arc::new(Self {
+        let engine = Self::with_audio(emitter, audio);
+        engine.start_position_timer();
+        Ok(engine)
+    }
+
+    fn with_audio(emitter: Arc<dyn Emitter>, audio: Arc<AudioEngine>) -> Arc<Self> {
+        Arc::new(Self {
             inner: Mutex::new(Inner {
                 queue: QueueState::new(),
                 status: PlayerStatus::Idle,
@@ -97,9 +105,9 @@ impl PlayerEngine {
             playing: Arc::new(AtomicBool::new(false)),
             decoding: AtomicU64::new(0),
             seek_req: Mutex::new(None),
-        });
-        engine.start_position_timer();
-        Ok(engine)
+            fade_ms: AtomicU64::new(0),
+            normalize: AtomicBool::new(false),
+        })
     }
 
     // ---- event helpers ------------------------------------------------------------------
@@ -124,7 +132,7 @@ impl PlayerEngine {
         // Frames are counted as they leave the ring, but they are heard one device buffer later:
         // subtract that delay or lyrics and the seek bar run ahead of the sound.
         let played = (frames / self.audio.output_rate() as f64 - self.audio.output_latency_secs()).max(0.0);
-        let pos = inner.base_secs + played;
+        let pos = (inner.base_secs + played).max(0.0);
         if inner.duration_secs > 0.0 {
             pos.min(inner.duration_secs)
         } else {
@@ -313,7 +321,7 @@ impl PlayerEngine {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(&ext.to_ascii_lowercase());
         }
-        self.decode_stream(mss, hint, None, track, start_secs, token)
+        self.decode_stream(mss, hint, None, track, start_secs, token, false)
     }
 
     /// Decodes one URL into the ring buffer. Returns Err(message) on a real failure; returns
@@ -335,7 +343,7 @@ impl PlayerEngine {
         let mut hint = Hint::new();
         hint.with_extension(extension);
 
-        self.decode_stream(mss, hint, Some(&handle), track, start_secs, token)
+        self.decode_stream(mss, hint, Some(&handle), track, start_secs, token, false)
     }
 
     /// Shared Symphonia decode loop for both remote progressive streams and local files.
@@ -347,9 +355,10 @@ impl PlayerEngine {
         track: &Track,
         start_secs: f64,
         token: u64,
+        mut joining: bool,
     ) -> Result<(), String> {
         let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+            .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
             .map_err(|e| {
                 if let Some(msg) = handle.and_then(|h| h.take_error()) {
                     msg
@@ -371,10 +380,12 @@ impl PlayerEngine {
             .map_err(|e| format!("Unsupported audio codec: {e}"))?;
 
         // The container's duration is exact; the search result's is rounded (or missing).
+        let mut duration = track.duration_secs.unwrap_or_default() as f64;
         if let (Some(tb), Some(n)) = (time_base, codec_params.n_frames) {
             let secs = ts_secs(tb, n);
             if secs > 1.0 && token == self.load_token.load(Ordering::Acquire) {
-                self.inner.lock().unwrap().duration_secs = secs;
+                duration = secs;
+                if !joining { self.inner.lock().unwrap().duration_secs = secs; }
             }
         }
 
@@ -384,6 +395,9 @@ impl PlayerEngine {
         let mut sample_buffer: Option<SampleBuffer<f32>> = None;
         let mut source_channels = 0usize;
         let mut started = false;
+        let mut lead = Vec::new();
+        let fade = self.fade_ms.load(Ordering::Relaxed) as usize * output_rate as usize / 1000;
+        let mut leveler = crate::transition::Leveler::default();
         // Discard packets before this timestamp (fallback when the container cannot seek).
         let mut skip_until: Option<u64> = None;
         let mut pending_seek = (start_secs > 0.0).then_some(start_secs);
@@ -396,6 +410,8 @@ impl PlayerEngine {
                 return Ok(());
             }
 
+            // A seek during preparation reloads the still-current track with a new token.
+            if joining && self.seek_pending() { return Err("Seek pending".into()); }
             // ---- seek ---------------------------------------------------------------
             if let Some(target) = pending_seek.take().or_else(|| self.take_seek()) {
                 if started {
@@ -449,34 +465,32 @@ impl PlayerEngine {
                     return Err(format!("Error reading an audio packet: {e}"));
                 }
             };
-            let Some(packet) = packet else {
+            let decoded = if let Some(packet) = packet {
+                if packet.track_id() != track_id { continue; }
+                if let Some(until) = skip_until {
+                    if packet.ts() + packet.dur() < until { continue; }
+                    skip_until = None;
+                }
+                match decoder.decode(&packet) {
+                    Ok(d) => Some(d),
+                    Err(SymphoniaError::DecodeError(_)) => continue,
+                    Err(SymphoniaError::IoError(e)) if e.kind() == IoErrorKind::UnexpectedEof => None,
+                    Err(e) => return Err(format!("Decode error: {e}")),
+                }
+            } else { None };
+            let Some(decoded) = decoded else {
+                if joining {
+                    if lead.is_empty() { return Err("No audio samples".into()); }
+                    if !self.join_track(track, duration, token, &lead, fade.min(lead.len() / 4))? { return Ok(()); }
+                    joining = false;
+                    started = true;
+                }
+                if self.prepare_next(token) { return Ok(()); }
                 match self.drain(token) {
                     Drain::Finished => break,
                     Drain::Seek => continue,
                     Drain::Stale => return Ok(()),
                 }
-            };
-            if packet.track_id() != track_id {
-                continue;
-            }
-            if let Some(until) = skip_until {
-                if packet.ts() + packet.dur() < until {
-                    continue;
-                }
-                skip_until = None;
-            }
-
-            let decoded = match decoder.decode(&packet) {
-                Ok(d) => d,
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(SymphoniaError::IoError(e)) if e.kind() == IoErrorKind::UnexpectedEof => {
-                    match self.drain(token) {
-                        Drain::Finished => break,
-                        Drain::Seek => continue,
-                        Drain::Stale => return Ok(()),
-                    }
-                }
-                Err(e) => return Err(format!("Decode error: {e}")),
             };
 
             if sample_buffer.is_none() {
@@ -489,6 +503,16 @@ impl PlayerEngine {
             sbuf.copy_interleaved_ref(decoded);
             out.clear();
             resampler.as_mut().unwrap().process(sbuf.samples(), source_channels, &mut out);
+
+            leveler.process(&mut out, output_rate, self.normalize.load(Ordering::Relaxed));
+            if joining {
+                lead.extend_from_slice(&out);
+                if lead.len() < 2 * (fade + output_rate as usize / 10) { continue; }
+                if !self.join_track(track, duration, token, &lead, fade)? { return Ok(()); }
+                joining = false;
+                started = true;
+                continue;
+            }
 
             // First audio decoded: flip to Playing and fade in.
             if !started {
@@ -555,6 +579,90 @@ impl PlayerEngine {
             samples = &samples[written..];
         }
         Push::Done
+    }
+
+    pub fn audio_options(&self, fade_ms: u64, normalize: bool) {
+        self.fade_ms.store(fade_ms.min(1500), Ordering::Relaxed);
+        self.normalize.store(normalize, Ordering::Relaxed);
+    }
+
+    // Use the outgoing ring's remaining playback time to open and decode the next source.
+    fn prepare_next(self: &Arc<Self>, token: u64) -> bool {
+        let next = {
+            let inner = self.inner.lock().unwrap();
+            if token != self.load_token.load(Ordering::Acquire) || self.seek_pending() {
+                return false;
+            }
+            let Some(next) = inner.queue.successor().cloned() else { return false };
+            self.decoding.store(0, Ordering::Release);
+            next
+        };
+        let engine = Arc::clone(self);
+        thread::spawn(move || {
+            if let Err(message) = engine.decode_successor(&next, token) {
+                if token != engine.load_token.load(Ordering::Acquire) { return; }
+                if engine.decoding.load(Ordering::Acquire) == token {
+                    engine.fail(token, message);
+                } else {
+                    // Queue edited or preloading failed. Retain the old tail and retry normally.
+                    match engine.drain(token) {
+                        Drain::Finished => engine.finish_track(token),
+                        Drain::Seek => {
+                            if let Some(target) = engine.take_seek() { engine.seek(target); }
+                        }
+                        Drain::Stale => {}
+                    }
+                }
+            }
+        });
+        true
+    }
+
+    fn decode_successor(self: &Arc<Self>, track: &Track, token: u64) -> Result<(), String> {
+        let mut hint = Hint::new();
+        let (source, handle) = if let Some(path) = track.local_path() {
+            if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+                hint.with_extension(ext);
+            }
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            (MediaSourceStream::new(Box::new(file), Default::default()), None)
+        } else {
+            let url = ytdlp::resolve_stream_url(&track.id, false).map_err(|e| e.to_string())?;
+            if token != self.load_token.load(Ordering::Acquire) { return Ok(()); }
+            hint.with_extension(ytdlp::extension_from_url(&url));
+            let (source, handle) = StreamSource::start(&url).map_err(|e| e.to_string())?;
+            (MediaSourceStream::new(Box::new(source), Default::default()), Some(handle))
+        };
+        self.decode_stream(source, hint, handle.as_ref(), track, 0.0, token, true)
+    }
+
+    fn join_track(self: &Arc<Self>, track: &Track, duration: f64, token: u64,
+                  samples: &[f32], fade: usize) -> Result<bool, String> {
+        let rate = self.audio.output_rate() as usize;
+        let overlap = fade.min(samples.len()/2);
+        let consumed = loop {
+            let mut inner = self.inner.lock().unwrap();
+            if token != self.load_token.load(Ordering::Acquire) { return Ok(false); }
+            if inner.queue.successor() != Some(track) || self.seek_pending() {
+                return Err("Playback changed".into());
+            }
+            if inner.status == PlayerStatus::Playing &&
+                self.audio.ring_available() <= 2 * (overlap + rate/20) {
+                let (written, delay) = self.audio.join(samples, overlap);
+                inner.queue.end_of_track();
+                inner.base_secs = -(delay as f64 / rate as f64);
+                inner.duration_secs = duration;
+                self.decoding.store(token, Ordering::Release);
+                self.emit_queue(&inner);
+                self.emit_state(&inner);
+                self.emit_position(&inner);
+                break written;
+            }
+            drop(inner);
+            thread::sleep(Duration::from_millis(5));
+        };
+        self.prefetch_next();
+        Ok(!matches!(self.push_with_backpressure(&samples[consumed..], token), Push::Stale))
     }
 
     /// At EOF: waits for the ring to drain (held while paused). A seek resumes decoding.
@@ -697,11 +805,9 @@ impl PlayerEngine {
     }
 
     pub fn seek(self: &Arc<Self>, secs: f64) {
-        let track = {
-            let inner = self.inner.lock().unwrap();
-            inner.queue.current.clone()
-        };
-        let Some(track) = track else { return };
+        // Keep the selected track and decoder generation consistent at a handoff.
+        let inner = self.inner.lock().unwrap();
+        let Some(track) = inner.queue.current.clone() else { return };
         let target = secs.max(0.0);
         let live = self.decoding.load(Ordering::Acquire);
         if live != 0 && live == self.load_token.load(Ordering::Acquire) {
@@ -710,6 +816,7 @@ impl PlayerEngine {
                 *s = Some(target);
             }
         } else {
+            drop(inner);
             self.load(track, target);
         }
     }
@@ -781,3 +888,6 @@ impl PlayerEngine {
         Ok(lyrics::fetch_lyrics(track))
     }
 }
+
+#[cfg(test)]
+mod tests;

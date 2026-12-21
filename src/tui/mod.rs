@@ -189,6 +189,8 @@ pub struct App {
     pub repeat: RepeatMode,
     pub visual: bool,
     pub art: Option<image::RgbImage>,
+    pub fade_ms: u64,
+    pub normalize: bool,
     pub shuffle: bool,
     pub volume: f32,
     pub level: f32,
@@ -253,6 +255,9 @@ impl App {
         let session = groove_lib::session::Session::read();
         let default_volume = session.as_ref().map_or(0.8, |s| s.volume.clamp(0.0, 1.0));
         let shuffle = session.as_ref().is_some_and(|s| s.shuffle);
+        let fade_ms = session.as_ref().map_or(0, |s| s.fade_ms.min(1500));
+        let normalize = session.as_ref().is_some_and(|s| s.normalize);
+        engine.audio_options(fade_ms, normalize);
         if let Some(saved) = session {
             engine.restore(saved);
         }
@@ -274,6 +279,8 @@ impl App {
             repeat: snap.repeat,
             visual: false,
             art: None,
+            fade_ms,
+            normalize,
             shuffle,
             volume: default_volume,
             level: 0.0,
@@ -1181,6 +1188,7 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
     let _ = terminal.show_cursor();
     let snap = app.engine.snapshot();
     let saved = groove_lib::session::Session {
+        fade_ms: app.fade_ms, normalize: app.normalize,
         current: snap.track, upcoming: snap.upcoming, history: snap.history,
         position: snap.position_secs, volume: app.volume, repeat: snap.repeat, shuffle: app.shuffle,
     };

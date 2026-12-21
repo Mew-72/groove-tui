@@ -1069,7 +1069,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 28.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 29.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1082,6 +1082,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 Line::from(Span::styled("Global", theme::accent().add_modifier(Modifier::BOLD))),
                 help_row("1–5 / Tab", "Switch / cycle tabs"),
                 help_row("Space", "Play / Pause"),
+                help_row("X / L", "Crossfade duration / volume leveling"),
                 help_row("T / v", "Cycle theme / artwork and spectrum"),
                 help_row("< / >", "Previous / Next track"),
                 help_row(", / .", "Seek -5s / +5s"),
