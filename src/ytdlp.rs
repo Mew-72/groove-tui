@@ -871,6 +871,99 @@ pub fn search_tracks(query: &str) -> Result<Vec<Track>> {
     Ok(tracks)
 }
 
+/// Parses `yt-dlp --flat-playlist --dump-single-json` output into `(playlist_title, tracks)`.
+pub fn parse_playlist_json(raw_json: &str, from_youtube: bool) -> Result<(String, Vec<Track>)> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw_json).context("Could not parse yt-dlp playlist JSON")?;
+
+    let playlist_title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Playlist")
+        .to_string();
+
+    let entries = val
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("No playlist entries found"))?;
+
+    let mut tracks = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(id) = entry
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if title.is_empty() || title == "[Deleted video]" || title == "[Private video]" {
+            continue;
+        }
+        let artists = entry
+            .get("channel")
+            .or_else(|| entry.get("uploader"))
+            .or_else(|| entry.get("artist"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let duration_secs = entry
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .filter(|d| *d >= 0.0)
+            .map(|d| d.round() as u32);
+        let cover_url = normalize_cover(None, id);
+
+        tracks.push(Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artists,
+            duration_secs,
+            cover_url,
+            from_youtube,
+        });
+    }
+
+    if tracks.is_empty() {
+        bail!("Playlist \"{playlist_title}\" has no playable tracks.");
+    }
+    Ok((playlist_title, tracks))
+}
+
+/// Fetches metadata for any public YouTube / YouTube Music playlist URL via `yt-dlp --flat-playlist`.
+pub fn fetch_playlist_tracks(playlist_url: &str) -> Result<(String, Vec<Track>)> {
+    let url = playlist_url.trim();
+    if url.is_empty() {
+        bail!("Playlist URL cannot be empty.");
+    }
+
+    {
+        let guard = update_gate().read().unwrap_or_else(|p| p.into_inner());
+        if !has_ytdlp() || !has_deno() {
+            drop(guard);
+            ensure_tools()?;
+        }
+    }
+    let _update_gate = update_gate().read().unwrap_or_else(|p| p.into_inner());
+
+    let mut command = ytdlp_command();
+    command
+        .args(["--flat-playlist", "--dump-single-json", "--no-warnings"])
+        .arg(url);
+
+    let stdout = run_ytdlp(command, "playlist lookup")?;
+    let from_youtube = !url.contains("music.youtube.com");
+    parse_playlist_json(&stdout, from_youtube)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

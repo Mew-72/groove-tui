@@ -348,19 +348,9 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
             },
         )]));
 
-    let input_line = if app.search_input.is_empty() && !app.search_focused {
-        Line::from(Span::styled(
-            "Press / to search YouTube Music & YouTube…",
-            theme::muted(),
-        ))
-    } else if app.search_focused {
-        Line::from(vec![
-            Span::raw(&app.search_input),
-            Span::styled("▏", theme::accent()),
-        ])
-    } else {
-        Line::from(Span::raw(&app.search_input))
-    };
+    let input_line = app
+        .search_input
+        .render_line("Press / to search YouTube Music & YouTube…", app.search_focused);
 
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[0]);
 
@@ -1243,13 +1233,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)])
                 .split(inner);
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::raw(input.as_str()),
-                    Span::styled("▏", theme::accent()),
-                ])),
-                rows[0],
-            );
+            f.render_widget(Paragraph::new(input.render_line("", true)), rows[0]);
             if rows.len() > 2 {
                 f.render_widget(
                     Paragraph::new(hint)

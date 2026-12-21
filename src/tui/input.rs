@@ -2,13 +2,32 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MediaKeyCode};
 
-use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab};
+use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab, TextInput};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
-    // Ctrl+C always exits cleanly from any state.
+    // Ctrl+C copies when a text box has select-all active; otherwise it always quits cleanly.
     if key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
     {
+        if let Modal::Prompt { input, .. } = &app.modal {
+            if input.select_all && !input.is_empty() {
+                if input.copy_to_clipboard() {
+                    app.set_toast("Copied to clipboard", false);
+                } else {
+                    app.set_toast("Clipboard copy unavailable", true);
+                }
+                app.dirty = true;
+                return;
+            }
+        } else if app.tab == Tab::Search && app.search_focused && app.search_input.select_all && !app.search_input.is_empty() {
+            if app.search_input.copy_to_clipboard() {
+                app.set_toast("Copied to clipboard", false);
+            } else {
+                app.set_toast("Clipboard copy unavailable", true);
+            }
+            app.dirty = true;
+            return;
+        }
         app.should_quit = true;
         return;
     }
@@ -98,6 +117,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('/') => {
             app.tab = Tab::Search;
             app.search_focused = true;
+            app.search_input.select_all();
             app.dirty = true;
             return;
         }
@@ -205,13 +225,22 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) {
         Modal::Prompt { input, .. } => match key.code {
             KeyCode::Esc => app.modal = Modal::None,
             KeyCode::Enter => app.confirm_prompt(),
-            KeyCode::Backspace => {
-                input.pop();
+            KeyCode::Char('a') | KeyCode::Char('A')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                input.select_all();
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if !key.modifiers.contains(KeyModifiers::ALT) {
-                    input.push(c);
-                }
+            KeyCode::Left => input.move_left(),
+            KeyCode::Right => input.move_right(),
+            KeyCode::Home => input.move_home(),
+            KeyCode::End => input.move_end(),
+            KeyCode::Backspace => input.backspace(),
+            KeyCode::Delete => input.delete(),
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                input.insert_char(c);
             }
             _ => {}
         },
@@ -221,29 +250,40 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) {
 fn handle_search_input_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
+            app.search_input.select_all = false;
             app.search_focused = false;
         }
         KeyCode::Down => {
             if !app.search_results.is_empty() {
+                app.search_input.select_all = false;
                 app.search_focused = false;
             }
         }
         KeyCode::Enter => {
-            let query = app.search_input.clone();
+            let query = app.search_input.text.clone();
+            app.search_input.select_all = false;
             if !query.trim().is_empty() {
                 app.spawn_search(query);
             } else {
                 app.search_focused = false;
             }
         }
-        KeyCode::Backspace => {
-            app.search_input.pop();
+        KeyCode::Char('a') | KeyCode::Char('A')
+            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            app.search_input.select_all();
         }
+        KeyCode::Left => app.search_input.move_left(),
+        KeyCode::Right => app.search_input.move_right(),
+        KeyCode::Home => app.search_input.move_home(),
+        KeyCode::End => app.search_input.move_end(),
+        KeyCode::Backspace => app.search_input.backspace(),
+        KeyCode::Delete => app.search_input.delete(),
         KeyCode::Char(c)
             if !key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
         {
-            app.search_input.push(c);
+            app.search_input.insert_char(c);
         }
         _ => {}
     }
@@ -440,7 +480,7 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('n') => {
             app.modal = Modal::Prompt {
                 kind: PromptKind::NewPlaylist,
-                input: String::new(),
+                input: TextInput::new(),
             };
         }
         KeyCode::Char('F') => {
@@ -456,7 +496,7 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
             if let Some(pl) = app.selected_playlist().cloned() {
                 app.modal = Modal::Prompt {
                     kind: PromptKind::RenamePlaylist { id: pl.id },
-                    input: pl.name,
+                    input: TextInput::from_text(pl.name),
                 };
             }
         }
@@ -573,7 +613,7 @@ fn handle_queue_key(app: &mut App, key: KeyEvent) {
             } else {
                 app.modal = Modal::Prompt {
                     kind: PromptKind::SaveQueueAsPlaylist,
-                    input: String::new(),
+                    input: TextInput::new(),
                 };
             }
         }

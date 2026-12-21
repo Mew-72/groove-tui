@@ -133,9 +133,19 @@ impl Emitter for ChannelEmitter {
 fn main() {
     groove_lib::updater::cleanup_old_binary();
 
+    let mut startup_playlist: Option<String> = None;
+
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 {
         match args[1].as_str() {
+            "-p" | "--playlist" => {
+                let url = args.get(2).map(|s| s.trim()).unwrap_or("");
+                if url.is_empty() {
+                    eprintln!("Usage: groove -p <playlist-url>");
+                    std::process::exit(2);
+                }
+                startup_playlist = Some(url.to_string());
+            }
             "--update" => {
                 if let Err(err) = groove_lib::updater::run_update() {
                     eprintln!("update failed: {err:#}");
@@ -170,7 +180,7 @@ fn main() {
         }
     }
 
-    if let Err(err) = run_tui() {
+    if let Err(err) = run_tui(startup_playlist) {
         eprintln!("groove: {err:#}");
         std::process::exit(1);
     }
@@ -181,6 +191,7 @@ fn print_usage() {
     println!();
     println!("Usage:");
     println!("  groove                      Launch the TUI");
+    println!("  groove -p <playlist-url>    Load and play a public YouTube / YT Music playlist");
     println!("  groove --update             Update Groove to the latest GitHub Release");
     println!("  groove --version, -V        Print the current version");
     println!("  groove --smoke <query>      Headless search -> URL -> 3s Symphonia decode test");
@@ -188,7 +199,7 @@ fn print_usage() {
     println!("  groove --probe <query>      Print search JSON and lyrics lookup probe");
 }
 
-fn run_tui() -> anyhow::Result<()> {
+fn run_tui(startup_playlist: Option<String>) -> anyhow::Result<()> {
     let library = Arc::new(LibraryStore::open(paths::data_dir().join("library.json")));
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
@@ -250,7 +261,10 @@ fn run_tui() -> anyhow::Result<()> {
         }
     });
 
-    let app = App::new(engine, library, tx);
+    let mut app = App::new(engine, library, tx.clone());
+    if let Some(url) = startup_playlist {
+        app.spawn_playlist(url);
+    }
     let result = tui::run(app, rx, Arc::clone(&stop));
     #[cfg(windows)]
     if let Ok(mut guard) = emitter_shared.lock() {

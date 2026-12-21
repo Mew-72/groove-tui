@@ -1,8 +1,11 @@
 //! Core TUI state, event definitions, backend actions, and the dirty-flag event loop.
 
 pub mod input;
+pub mod text_input;
 pub mod theme;
 pub mod ui;
+
+pub use text_input::TextInput;
 
 use std::io::{self, Stdout};
 use std::path::Path;
@@ -126,7 +129,7 @@ pub enum Modal {
     Help,
     AddToPlaylist { track: Track, selected: usize },
     LocalFolders { selected: usize },
-    Prompt { kind: PromptKind, input: String },
+    Prompt { kind: PromptKind, input: TextInput },
 }
 
 /// All events delivered to the UI loop.
@@ -150,6 +153,9 @@ pub enum AppEvent {
     SearchDone {
         query: String,
         result: Result<Vec<Track>, String>,
+    },
+    PlaylistLoaded {
+        result: Result<(String, Vec<Track>), String>,
     },
     RadioLoaded {
         seed_title: String,
@@ -209,7 +215,7 @@ pub struct App {
     pub home_fetched: bool,
 
     // Search state
-    pub search_input: String,
+    pub search_input: TextInput,
     pub search_focused: bool,
     pub search_results: Vec<Track>,
     pub search_loading: bool,
@@ -276,7 +282,7 @@ impl App {
             album_loading: false,
             album_selected: 0,
             home_fetched: false,
-            search_input: String::new(),
+            search_input: TextInput::new(),
             search_focused: false,
             search_results: Vec::new(),
             search_loading: false,
@@ -435,6 +441,17 @@ impl App {
         }
         self.set_toast("Refreshing local music...", false);
         self.spawn_local_scan();
+    }
+
+    pub fn spawn_playlist(&mut self, url: String) {
+        self.tab = Tab::Queue;
+        self.set_toast("Loading playlist...", false);
+        self.dirty = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = ytdlp::fetch_playlist_tracks(&url).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AppEvent::PlaylistLoaded { result });
+        });
     }
 
     pub fn fetch_home_if_needed(&mut self) {
@@ -649,7 +666,7 @@ impl App {
     pub fn open_add_local_folder(&mut self) {
         self.modal = Modal::Prompt {
             kind: PromptKind::AddLocalFolder,
-            input: String::new(),
+            input: TextInput::new(),
         };
         self.dirty = true;
     }
@@ -680,7 +697,7 @@ impl App {
 
     pub fn confirm_prompt(&mut self) {
         let (kind, input) = match &self.modal {
-            Modal::Prompt { kind, input } => (kind.clone(), input.clone()),
+            Modal::Prompt { kind, input } => (kind.clone(), input.text.clone()),
             _ => return,
         };
         self.modal = Modal::None;
@@ -880,6 +897,24 @@ impl App {
                 }
                 self.dirty = true;
             }
+            AppEvent::PlaylistLoaded { result } => match result {
+                Ok((title, tracks)) if !tracks.is_empty() => {
+                    let total = tracks.len();
+                    let mut iter = tracks.into_iter();
+                    let first = iter.next().unwrap();
+                    let rest: Vec<Track> = iter.collect();
+                    self.play_track(first);
+                    self.engine.set_queue(rest);
+                    self.tab = Tab::Queue;
+                    self.set_toast(format!("Playing \"{title}\" ({total} tracks)"), false);
+                }
+                Ok((title, _)) => {
+                    self.set_toast(format!("Playlist \"{title}\" is empty"), false);
+                }
+                Err(msg) => {
+                    self.set_toast(format!("Playlist failed: {msg}"), true);
+                }
+            },
             AppEvent::RadioLoaded { seed_title, result } => match result {
                 Ok(tracks) if !tracks.is_empty() => {
                     let count = tracks.len();
