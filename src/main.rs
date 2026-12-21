@@ -131,9 +131,22 @@ impl Emitter for ChannelEmitter {
 }
 
 fn main() {
+    groove_lib::updater::cleanup_old_binary();
+
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 {
         match args[1].as_str() {
+            "--update" => {
+                if let Err(err) = groove_lib::updater::run_update() {
+                    eprintln!("update failed: {err:#}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--version" | "-V" => {
+                println!("groove {}", groove_lib::updater::CURRENT_VERSION);
+                return;
+            }
             "--smoke" => {
                 let query = args[2..].join(" ");
                 let code = run_smoke(&query);
@@ -164,10 +177,12 @@ fn main() {
 }
 
 fn print_usage() {
-    println!("Groove — terminal music player");
+    println!("Groove v{} — terminal music player", groove_lib::updater::CURRENT_VERSION);
     println!();
     println!("Usage:");
     println!("  groove                      Launch the TUI");
+    println!("  groove --update             Update Groove to the latest GitHub Release");
+    println!("  groove --version, -V        Print the current version");
     println!("  groove --smoke <query>      Headless search -> URL -> 3s Symphonia decode test");
     println!("  groove --smoke-engine <q>   Headless muted PlayerEngine lifecycle test");
     println!("  groove --probe <query>      Print search JSON and lyrics lookup probe");

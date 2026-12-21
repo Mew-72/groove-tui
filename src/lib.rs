@@ -14,4 +14,5 @@ pub mod queue;
 pub mod resample;
 pub mod source;
 pub mod types;
+pub mod updater;
 pub mod ytdlp;

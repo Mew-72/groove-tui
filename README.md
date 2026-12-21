@@ -68,11 +68,23 @@ cargo run --release
 | `n` | New playlist (Library) |
 | `F` | Add local music folder (Library) |
 | `M` | Manage local music folders (Library) |
+| `u` / `F5` | Refresh local music files manually (Library) |
 | `R` | Rename playlist (Library) |
 | `d` | Delete playlist / manage Local folders / remove track from playlist or upcoming queue |
 | `c` | Clear recent (Library) or clear upcoming (Queue) |
 | `s` | Save upcoming queue as a playlist (Queue) |
 | `[` / `]` | Adjust lyric sync offset by -250 ms / +250 ms (Lyrics) |
+
+## Updating Without Rebuilding
+
+Groove checks GitHub Releases on demand and replaces the binary in place:
+
+```sh
+groove --update
+groove --version
+```
+
+On Windows, the running `groove.exe` is safely renamed aside to `groove.exe.old` and cleaned up on the next launch. Prebuilt binaries are published automatically whenever a `v*` tag (e.g. `v0.1.1`) is pushed, via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ## Testing & Smoke Checks
 
@@ -97,6 +109,7 @@ cargo run -- --probe "believer"
 
 Existing libraries created by the Tauri version load automatically without migration.
 
-## CI
+## CI & Releases
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo test` on Linux and Windows (plus `cargo check --all-targets` on Linux) and builds and uploads the Windows release binary (`groove.exe`) as the `groove-windows-x86_64` artifact.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `cargo test` on Linux and Windows (plus `cargo check --all-targets` on Linux) and builds and uploads the Windows release binary (`groove.exe`) as the `groove-windows-x86_64` artifact.
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) builds Windows and Linux release binaries on `v*` tags and attaches them to a GitHub Release used by `groove --update`.

@@ -605,7 +605,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
             0 => "No liked songs yet — press f on any track.",
             1 => "Nothing played recently.",
             2 if app.local_scanning => "Scanning local music folders...",
-            2 => "No local songs yet. Press F to add a music folder (e.g. C:\\Users\\You\\Music).",
+            2 => "No local songs yet. Press F to add a music folder (e.g. C:\\Users\\You\\Music), or u to refresh.",
             _ => "Empty playlist — press p on any track to add it.",
         };
         f.render_widget(
@@ -1015,6 +1015,17 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
             ("?", "Help"),
             ("q", "Quit"),
         ],
+        Tab::Library if app.lib_sidebar_selected == 2 => &[
+            ("h/l", "Pane"),
+            ("Enter", "Play"),
+            ("u/F5", "Refresh"),
+            ("F", "Add Folder"),
+            ("M", "Folders"),
+            ("a", "Queue"),
+            ("p", "Playlist"),
+            ("?", "Help"),
+            ("q", "Quit"),
+        ],
         Tab::Library => &[
             ("h/l", "Pane"),
             ("Enter", "Play"),
@@ -1092,7 +1103,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("g", "Start radio from selected track"),
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),
-                help_row("F / M", "Add / manage local music folders"),
+                help_row("F / M / u", "Add / manage / refresh local folders (or F5)"),
                 help_row("c / s", "Clear recent or upcoming / save queue as playlist"),
                 help_row("[ / ]", "Adjust lyric offset -250ms / +250ms"),
             ];

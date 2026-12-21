@@ -424,6 +424,19 @@ impl App {
         });
     }
 
+    pub fn refresh_local_files(&mut self) {
+        if self.lib.local_folders.is_empty() {
+            self.set_toast("No music folders added yet — press F to add one", false);
+            return;
+        }
+        if self.local_scanning {
+            self.set_toast("Already scanning local folders...", false);
+            return;
+        }
+        self.set_toast("Refreshing local music...", false);
+        self.spawn_local_scan();
+    }
+
     pub fn fetch_home_if_needed(&mut self) {
         if self.home_fetched {
             return;

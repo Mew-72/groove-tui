@@ -420,6 +420,9 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('M') => {
             app.open_local_folders();
         }
+        KeyCode::Char('u') | KeyCode::F(5) => {
+            app.refresh_local_files();
+        }
         KeyCode::Char('R') => {
             if let Some(pl) = app.selected_playlist().cloned() {
                 app.modal = Modal::Prompt {
