@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+use groove_lib::feed::discovery::Hit;
 use super::theme;
 use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab, format_time};
 
@@ -33,7 +34,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .split(area);
 
     render_header(f, app, chunks[0]);
-    render_main(f, app, chunks[1]);
+    if app.visual { super::visual::draw(f, app, chunks[1]); } else { render_main(f, app, chunks[1]); }
     render_now_playing(f, app, chunks[2]);
     render_bottom_bar(f, app, chunks[3]);
 
@@ -357,7 +358,7 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
     let title = if app.search_loading {
         format!(" Searching \"{}\"… ", app.last_search_query)
     } else if !app.search_results.is_empty() {
-        format!(" Results ({}) ", app.search_results.len())
+        format!(" {} ({}) ", app.last_search_query, app.search_results.len())
     } else {
         " Results ".to_string()
     };
@@ -396,7 +397,7 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
         );
     } else if app.search_results.is_empty() {
         let hint = if app.last_search_query.is_empty() {
-            "Type a query and press Enter."
+            "Search songs or use album:, artist:, playlist: or community:"
         } else {
             "No results found."
         };
@@ -415,7 +416,12 @@ fn render_search(f: &mut Frame, app: &App, area: Rect) {
             .iter()
             .enumerate()
             .map(|(idx, t)| {
-                track_list_item(t, app, inner.width, None, !app.search_focused && idx == sel)
+                match t {
+                    Hit::Song(song) => track_list_item(song, app, inner.width, None, !app.search_focused && idx == sel),
+                    Hit::Artist(_, name) => ListItem::new(format!("  [Artist] {name}")),
+                    Hit::Album(a) => ListItem::new(format!("  [Album] {} · {} {}", a.title, a.artist, a.year.map(|y| y.to_string()).unwrap_or_default())),
+                    Hit::Playlist(p) => ListItem::new(format!("  [Playlist] {} · {}", p.title, p.artist)),
+                }
             })
             .collect();
         let mut state = ListState::default();
@@ -529,7 +535,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
         theme::selected_row()
     } else {
         Style::default()
-            .fg(theme::ACCENT)
+            .fg(theme::accent().fg.unwrap_or(Color::Cyan))
             .add_modifier(Modifier::BOLD)
     });
     f.render_stateful_widget(sb_list, sb_inner, &mut sb_state);
@@ -1063,7 +1069,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 27.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 29.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1076,6 +1082,8 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 Line::from(Span::styled("Global", theme::accent().add_modifier(Modifier::BOLD))),
                 help_row("1–5 / Tab", "Switch / cycle tabs"),
                 help_row("Space", "Play / Pause"),
+                help_row("X / L", "Crossfade duration / volume leveling"),
+                help_row("T / v", "Cycle theme / artwork and spectrum"),
                 help_row("< / >", "Previous / Next track"),
                 help_row(", / .", "Seek -5s / +5s"),
                 help_row("- / + (=)", "Volume -5% / +5%"),

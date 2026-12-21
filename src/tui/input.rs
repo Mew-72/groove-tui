@@ -2,6 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MediaKeyCode};
 
+use groove_lib::feed::discovery::Hit;
 use super::{App, HomePane, LibraryPane, LyricsState, Modal, PromptKind, QueuePane, Tab, TextInput};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -68,6 +69,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.visual && matches!(key.code, KeyCode::Esc | KeyCode::Char('v')) {
+        app.visual = false;
+        app.dirty = true;
+        return;
+    }
+
     // Search text input captures typing until blurred.
     if app.tab == Tab::Search && app.search_focused {
         handle_search_input_key(app, key);
@@ -75,8 +82,36 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.visual && !matches!(key.code, KeyCode::Char('T' | ' ' | '>' | '<' | '-' | '+' | '=' | ',' | '.' | 'q' | '?')) {
+        app.visual = false;
+        app.dirty = true;
+    }
     // Normal mode global bindings.
     match key.code {
+        KeyCode::Char('X' | 'L') => {
+            if key.code == KeyCode::Char('X') {
+                app.fade_ms = (app.fade_ms + 500) % 2000;
+            } else {
+                app.normalize = !app.normalize;
+            }
+            app.engine.audio_options(app.fade_ms, app.normalize);
+            let mode = if app.fade_ms == 0 { "Gapless".to_owned() }
+                else { format!("Crossfade {} ms", app.fade_ms) };
+            let level = if app.normalize { "on" } else { "off" };
+            app.set_toast(format!("{mode} · Leveling {level}"), false);
+            return;
+        }
+        KeyCode::Char('T') => {
+            let name = super::theme::cycle();
+            app.set_toast(format!("Theme · {name}"), false);
+            return;
+        }
+        KeyCode::Char('v') => {
+            app.visual = true;
+            app.load_art();
+            app.dirty = true;
+            return;
+        }
         KeyCode::Char('q') => {
             app.should_quit = true;
             return;
@@ -324,6 +359,7 @@ fn handle_home_key(app: &mut App, key: KeyEvent) {
     if app.album_view.is_some() || app.album_loading {
         match key.code {
             KeyCode::Esc => {
+                if app.from_search { app.tab = Tab::Search; app.from_search = false; }
                 app.album_view = None;
                 app.album_loading = false;
                 app.album_selected = 0;
@@ -444,8 +480,25 @@ fn handle_search_nav_key(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Enter => {
-            if let Some(track) = app.search_results.get(app.search_selected).cloned() {
-                app.play_track(track);
+            match app.search_results.get(app.search_selected).cloned() {
+                Some(Hit::Song(track)) => app.play_track(track),
+                Some(Hit::Album(album)) => app.spawn_album(album),
+                Some(Hit::Playlist(list)) => app.open_collection(list, true),
+                Some(Hit::Artist(id, name)) => {
+                    app.artist_parent = Some((app.last_search_query.clone(),
+                        std::mem::take(&mut app.search_results), app.search_selected));
+                    app.run_search(format!("Artist · {name}"), Some(id));
+                }
+                None => {}
+            }
+        }
+        KeyCode::Esc => {
+            if let Some((query, hits, selected)) = app.artist_parent.take() {
+                app.last_search_query = query;
+                app.search_results = hits;
+                app.search_selected = selected;
+                app.search_loading = false;
+                app.search_error = None;
             }
         }
         KeyCode::Char('a') => {

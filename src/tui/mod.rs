@@ -1,5 +1,6 @@
 //! Core TUI state, event definitions, backend actions, and the dirty-flag event loop.
 
+mod visual;
 pub mod input;
 pub mod text_input;
 pub mod theme;
@@ -21,7 +22,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use groove_lib::errors::IpcError;
-use groove_lib::feed;
+use groove_lib::feed::{self, discovery::Hit};
 use groove_lib::library::{Library, LibraryStore, Playlist, PlaylistKind};
 use groove_lib::local;
 use groove_lib::lrc::{self, LrcLine};
@@ -135,6 +136,7 @@ pub enum Modal {
 
 /// All events delivered to the UI loop.
 pub enum AppEvent {
+    Art(String, image::RgbImage),
     State(PlayerStateEvent),
     Position(PositionEvent),
     Error(PlayerErrorEvent),
@@ -153,7 +155,7 @@ pub enum AppEvent {
     },
     SearchDone {
         query: String,
-        result: Result<Vec<Track>, String>,
+        result: Result<Vec<Hit>, String>,
     },
     PlaylistLoaded {
         result: Result<(String, Vec<Track>), String>,
@@ -185,6 +187,10 @@ pub struct App {
     pub upcoming: Vec<Track>,
     pub history: Vec<Track>,
     pub repeat: RepeatMode,
+    pub visual: bool,
+    pub art: Option<image::RgbImage>,
+    pub fade_ms: u64,
+    pub normalize: bool,
     pub shuffle: bool,
     pub volume: f32,
     pub level: f32,
@@ -219,7 +225,9 @@ pub struct App {
     // Search state
     pub search_input: TextInput,
     pub search_focused: bool,
-    pub search_results: Vec<Track>,
+    pub search_results: Vec<Hit>,
+    pub artist_parent: Option<(String, Vec<Hit>, usize)>,
+    pub from_search: bool,
     pub search_loading: bool,
     pub search_error: Option<String>,
     pub search_selected: usize,
@@ -247,6 +255,9 @@ impl App {
         let session = groove_lib::session::Session::read();
         let default_volume = session.as_ref().map_or(0.8, |s| s.volume.clamp(0.0, 1.0));
         let shuffle = session.as_ref().is_some_and(|s| s.shuffle);
+        let fade_ms = session.as_ref().map_or(0, |s| s.fade_ms.min(1500));
+        let normalize = session.as_ref().is_some_and(|s| s.normalize);
+        engine.audio_options(fade_ms, normalize);
         if let Some(saved) = session {
             engine.restore(saved);
         }
@@ -266,6 +277,10 @@ impl App {
             upcoming: snap.upcoming,
             history: snap.history,
             repeat: snap.repeat,
+            visual: false,
+            art: None,
+            fade_ms,
+            normalize,
             shuffle,
             volume: default_volume,
             level: 0.0,
@@ -293,6 +308,8 @@ impl App {
             search_input: TextInput::new(),
             search_focused: false,
             search_results: Vec::new(),
+            artist_parent: None,
+            from_search: false,
             search_loading: false,
             search_error: None,
             search_selected: 0,
@@ -375,7 +392,7 @@ impl App {
                     None
                 }
             }
-            Tab::Search => self.search_results.get(self.search_selected).cloned(),
+            Tab::Search => self.search_results.get(self.search_selected).and_then(Hit::song).cloned(),
             Tab::Library => {
                 if self.lib_pane == LibraryPane::Tracks {
                     self.sidebar_tracks().get(self.lib_track_selected).cloned()
@@ -489,6 +506,13 @@ impl App {
         if trimmed.is_empty() {
             return;
         }
+        self.artist_parent = None;
+        self.run_search(trimmed, None);
+    }
+
+    pub fn run_search(&mut self, trimmed: String, artist: Option<String>) {
+        self.search_results.clear();
+        self.search_selected = 0;
         self.search_loading = true;
         self.search_error = None;
         self.last_search_query = trimmed.clone();
@@ -497,7 +521,7 @@ impl App {
 
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = ytdlp::search_tracks(&trimmed).map_err(|e| format!("{e:#}"));
+            let result = match artist { Some(id) => feed::discovery::artist(&id), None => feed::discovery::search(&trimmed) };
             let _ = tx.send(AppEvent::SearchDone {
                 query: trimmed,
                 result,
@@ -506,6 +530,12 @@ impl App {
     }
 
     pub fn spawn_album(&mut self, album: FeedAlbum) {
+        self.open_collection(album, false);
+    }
+
+    pub fn open_collection(&mut self, album: FeedAlbum, playlist: bool) {
+        self.from_search = self.tab == Tab::Search;
+        self.tab = Tab::Home;
         self.album_loading = true;
         self.album_view = None;
         self.album_selected = 0;
@@ -513,7 +543,10 @@ impl App {
 
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = feed::album(&album.id);
+            let result = if playlist {
+                ytdlp::fetch_playlist_tracks(&format!("https://music.youtube.com/playlist?list={}", album.id))
+                    .map(|(_, tracks)| tracks).map_err(|e| IpcError::new(e.to_string()))
+            } else { feed::album(&album.id) };
             let _ = tx.send(AppEvent::AlbumLoaded { album, result });
         });
     }
@@ -821,6 +854,12 @@ impl App {
 
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::Art(url, img) => {
+                if self.current_track.as_ref().and_then(|t| t.cover_url.as_ref()) == Some(&url) {
+                    self.art = Some(img);
+                    self.dirty = true;
+                }
+            }
             AppEvent::State(ev) => {
                 let prev_id = self.current_track.as_ref().map(|t| t.id.clone());
                 let next_id = ev.track.as_ref().map(|t| t.id.clone());
@@ -828,6 +867,7 @@ impl App {
                 self.status_message = ev.message;
                 self.current_track = ev.track;
                 if prev_id != next_id {
+                    self.load_art();
                     self.lyrics_requested_for = None;
                     self.lyrics_scroll = 0;
                     if self.current_track.is_none() {
@@ -905,6 +945,7 @@ impl App {
                 self.dirty = true;
             }
             AppEvent::AlbumLoaded { album, result } => {
+                if !self.album_loading { return; }
                 self.album_loading = false;
                 match result {
                     Ok(tracks) => {
@@ -925,7 +966,7 @@ impl App {
                         self.search_results = tracks;
                         self.search_error = None;
                         self.search_selected = 0;
-                        if let Some(first) = self.search_results.first() {
+                        if let Some(first) = self.search_results.first().and_then(Hit::song) {
                             if !first.is_local() {
                                 ytdlp::prefetch_stream_url(&first.id);
                             }
@@ -1068,6 +1109,7 @@ fn init_terminal() -> anyhow::Result<Terminal<CrosstermBackend<Stdout>>> {
 pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
+        if feed::handling_request() { return; }
         restore_terminal();
         original_hook(panic_info);
     }));
@@ -1147,6 +1189,7 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
     let _ = terminal.show_cursor();
     let snap = app.engine.snapshot();
     let saved = groove_lib::session::Session {
+        fade_ms: app.fade_ms, normalize: app.normalize,
         current: snap.track, upcoming: snap.upcoming, history: snap.history,
         position: snap.position_secs, volume: app.volume, repeat: snap.repeat, shuffle: app.shuffle,
     };

@@ -812,12 +812,12 @@ pub fn search_tracks(query: &str) -> Result<Vec<Track>> {
     let music_query = rp.query();
     let video_query = rp.query();
 
-    let (songs, videos) = runtime().block_on(async {
+    let (songs, videos) = crate::feed::request(|| runtime().block_on(async {
         tokio::join!(
             music_query.music_search_tracks(query),
             video_query.search::<VideoItem, _>(query)
         )
-    });
+    })).map_err(|e| anyhow::anyhow!("{}", e.message))?;
 
     let mut tracks = Vec::new();
     let mut errors = Vec::new();

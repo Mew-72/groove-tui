@@ -121,3 +121,27 @@ Press `N` to play a selection next, or `J` / `K` to move an Upcoming entry down 
 `S` shuffles Upcoming and enables shuffle for newly started collections. Turning it off
 keeps the present order. A normal exit saves the current track, position, queue, history,
 volume, shuffle and repeat in session.json beside the library. Press Space to resume.
+
+### Discovery (0.1.5)
+
+Press `/` and search for songs, or try `album: Discovery`, `artist: Daft Punk`,
+`playlist: chill` (curated) and `community: synthwave` (user playlists).
+Enter opens an artist's popular tracks and discography or browses a collection.
+Use Esc to return to results, or s in a collection to save it.
+
+### Visuals (0.1.6)
+
+Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
+`v` opens the current cover and a live 12-band spectrum. Press Esc to return.
+Artwork uses true-color half blocks and is fetched only in visual mode.
+Tracks without a supported remote cover show the Groove wordmark.
+
+### Audio transitions (0.1.7)
+
+Gapless playback is the default. Groove decodes the next source while the tail of
+the current track plays. Press `X` to cycle through 500, 1000 and 1500 ms crossfades
+and back to gapless. Press `L` to toggle adaptive volume leveling. Both preferences
+are saved on normal exit. Changes affect newly decoded audio.
+
+Crossfades shorten for short tracks or late streams. Slow network responses can
+still cause a gap. Encoder padding removal depends on format and decoder support.

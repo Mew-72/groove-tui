@@ -17,3 +17,5 @@ pub mod types;
 pub mod updater;
 pub mod ytdlp;
 pub mod session;
+mod spectrum;
+mod transition;

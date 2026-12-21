@@ -1,6 +1,6 @@
 [package]
 name = "groove"
-version = "0.1.4"
+version = "0.1.7"
 edition = "2021"
 description = "Groove terminal music player"
 default-run = "groove"
@@ -10,6 +10,7 @@ name = "groove_lib"
 crate-type = ["lib"]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rand = "0.9"
 anyhow = "1"
 cpal = "0.15"
