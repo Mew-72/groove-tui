@@ -1,6 +1,6 @@
 //! Now playing. The cover is generated once per track and terminal size.
 mod cover;
-pub(super) use cover::Cover;
+pub(super) use cover::{Colors, Cover};
 
 use super::{format_time, theme, App, AppEvent};
 use groove_lib::types::{PlayerStatus, RepeatMode, Track};
@@ -42,15 +42,16 @@ fn panels(area: Rect) -> (Rect, Rect) {
         vertical: u16::from(area.height >= 14),
     });
     let (width, height) = (area.width, area.height);
+    let scale = |rows: u16| ((u32::from(rows) * 3 + 2) / 5) as u16;
     if width < 58 {
-        let rows = (width / 2).min(height.saturating_sub(5) * 2 / 3);
+        let rows = scale((width / 2).min((u32::from(height.saturating_sub(5)) * 2 / 3) as u16));
         let split = rows + u16::from(rows > 0);
         return (
             Rect::new(area.x + (width - 2 * rows) / 2, area.y, rows * 2, rows),
             Rect::new(area.x, area.y + split, width, height.saturating_sub(split)),
         );
     }
-    let rows = height.min((width - 31) / 2).min(80);
+    let rows = scale(height.min((width - 31) / 2).min(80));
     let gap = 4;
     let info = (width - rows * 2 - gap).min(65);
     let x = area.x + (width - 2 * rows - info - gap) / 2;
@@ -196,7 +197,7 @@ fn details(app: &App, track: &Track, area: Rect) -> Vec<Line<'static>> {
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Block::default().bg(BACKGROUND), area);
     let (art, info) = panels(area);
-    app.art.draw(f, art);
+    app.art.draw(f, art, &app.art_colors);
     let Some(track) = app.current_track.as_ref() else {
         f.render_widget(
             Paragraph::new("Play a song to see its cover and stats.")
@@ -215,6 +216,12 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cover_is_three_fifths_of_available_size() {
+        let art = panels(Rect::new(0, 0, 120, 32)).0;
+        assert_eq!((art.width, art.height), (36, 18));
+        assert_eq!(panels(Rect::new(0, 0, 44, 37)).0.height, 12);
+    }
     #[test]
     fn art_and_stats_fit_across_terminal_sizes() {
         for w in [20, 38, 61, 62, 80, 121, 240] {

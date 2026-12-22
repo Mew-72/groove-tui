@@ -999,7 +999,7 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let hints: &[(&str, &str)] = match app.tab {
         _ if app.visual => &[
-            ("v/Esc", "Back"), ("Space", "Play/Pause"), ("</>", "Prev/Next"),
+            ("v/Esc", "Back"), ("c", "Color"), ("C", "Palette"), ("Space", "Play/Pause"), ("</>", "Prev/Next"),
             (",/.", "Seek"), ("f", "Like"), ("g", "Radio"), ("+/-", "Volume"),
         ],
         Tab::Home if app.album_view.is_some() => &[

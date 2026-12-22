@@ -197,6 +197,7 @@ pub struct App {
     pub repeat: RepeatMode,
     pub visual: bool,
     art: visual::Cover,
+    art_colors: visual::Colors,
     pub fade_ms: u64,
     pub normalize: bool,
     pub shuffle: bool,
@@ -291,6 +292,7 @@ impl App {
             repeat: snap.repeat,
             visual: false,
             art: visual::Cover::Empty,
+            art_colors: Default::default(),
             fade_ms,
             normalize,
             shuffle,
@@ -1185,23 +1187,14 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
         app.dirty = false;
 
         while !app.should_quit {
-            // Wait passively for events; only use a timeout while a toast is actively expiring.
-            let next_event = if let Some((_, _, expires)) = &app.toast {
-                let now = Instant::now();
-                if now >= *expires {
-                    app.toast = None;
-                    app.dirty = true;
-                    None
-                } else {
-                    match rx.recv_timeout(*expires - now) {
-                        Ok(ev) => Some(ev),
-                        Err(RecvTimeoutError::Timeout) => {
-                            app.toast = None;
-                            app.dirty = true;
-                            None
-                        }
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
+            // Sleep indefinitely unless a toast or visible palette needs a redraw.
+            let deadline = app.toast.as_ref().map(|t| t.2)
+                .into_iter().chain(app.art_colors.deadline()).min();
+            let next_event = if let Some(expires) = deadline {
+                match rx.recv_timeout(expires.saturating_duration_since(Instant::now())) {
+                    Ok(ev) => Some(ev),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             } else {
                 match rx.recv() {
@@ -1222,6 +1215,10 @@ pub fn run(mut app: App, rx: Receiver<AppEvent>, stop: Arc<AtomicBool>) -> anyho
             }
 
             app.clear_expired_toast();
+            let animate = app.visual && app.status == PlayerStatus::Playing
+                && matches!(app.modal, Modal::None)
+                && matches!(app.art, visual::Cover::Ready { .. });
+            app.dirty |= app.art_colors.tick(animate, Instant::now());
 
             if app.should_quit {
                 break;

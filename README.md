@@ -162,6 +162,9 @@ Use Esc to return to results, or s in a collection to save it.
 
 Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
 Press `v` for ASCII cover art and live track stats. Press `v` or Esc to return.
+Inside visuals, press `c` to switch between palette cycling (default), monochrome
+and original cover RGB. Press `C` to enter cycling or switch between Aurora,
+Sunset and Ocean. Colors rotate every 125 ms during playback and freeze on pause.
 The cover uses the [mewfetch](https://github.com/Mew-72/Mew-72/blob/main/mewfetch.svg)
 character palette and adapts to your terminal. Groove loads online artwork or
 embedded local covers on demand. Narrow windows stack the panels vertically.

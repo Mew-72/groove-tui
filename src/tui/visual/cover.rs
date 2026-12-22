@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use symphonia::core::{
     formats::FormatOptions,
@@ -141,6 +141,100 @@ fn levels(source: &GrayImage, width: u16, height: u16) -> GrayImage {
     result
 }
 
+// Circular gradients, indexed by the ten non-space glyphs.
+const THEMES: &[(&str, [u32; 10])] = &[
+    (
+        "Aurora",
+        [
+            0x58e8cb, 0x62dcea, 0x74bcff, 0x939aff, 0xba8aff, 0xd399fa, 0xbabaff, 0x95dcff,
+            0x77f5ed, 0x65f5cd,
+        ],
+    ),
+    (
+        "Sunset",
+        [
+            0xff7582, 0xff946c, 0xffb95c, 0xffda82, 0xffbf93, 0xff9bb2, 0xff80ca, 0xe681eb,
+            0xed75be, 0xff6b99,
+        ],
+    ),
+    (
+        "Ocean",
+        [
+            0x538bff, 0x51aaff, 0x4bcfff, 0x55e7f1, 0x86f8ee, 0xbbffff, 0x98e6ff, 0x83c9ff,
+            0x779eff, 0x7389ff,
+        ],
+    ),
+];
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Mode {
+    #[default]
+    Cycle,
+    Mono,
+    Rgb,
+}
+
+#[derive(Default)]
+pub(crate) struct Colors {
+    mode: Mode,
+    theme: usize,
+    offset: usize,
+    next: Option<Instant>,
+}
+
+impl Colors {
+    pub fn change(&mut self, theme: bool) -> String {
+        if theme {
+            if self.mode == Mode::Cycle {
+                self.theme = (self.theme + 1) % THEMES.len();
+            }
+            self.mode = Mode::Cycle;
+        } else {
+            self.mode = match self.mode {
+                Mode::Cycle => Mode::Mono,
+                Mode::Mono => Mode::Rgb,
+                Mode::Rgb => Mode::Cycle,
+            };
+        }
+        match self.mode {
+            Mode::Cycle => format!("Palette cycle · {}", THEMES[self.theme].0),
+            Mode::Mono => "Monochrome".into(),
+            Mode::Rgb => "Cover RGB".into(),
+        }
+    }
+
+    pub fn tick(&mut self, active: bool, now: Instant) -> bool {
+        const STEP: Duration = Duration::from_millis(125);
+        if !active || self.mode != Mode::Cycle {
+            self.next = None;
+            return false;
+        }
+        let due = self.next.get_or_insert(now + STEP);
+        if now < *due {
+            return false;
+        }
+        *due = now + STEP;
+        self.offset = (self.offset + 1) % (RAMP.len() - 1);
+        true
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
+    fn palette(&self) -> [Color; RAMP.len()] {
+        std::array::from_fn(|i| {
+            let rgb = if i > 0 && self.mode == Mode::Cycle {
+                let ring = &THEMES[self.theme].1;
+                ring[(i - 1 + self.offset) % ring.len()]
+            } else {
+                RAMP[i].1
+            };
+            Color::from_u32(rgb)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) enum Cover {
     #[default]
@@ -148,7 +242,8 @@ pub(crate) enum Cover {
     Loading,
     Missing,
     Ready {
-        source: GrayImage,
+        source: RgbImage,
+        rgb: RgbImage,
         grid: GrayImage,
     },
 }
@@ -156,25 +251,40 @@ pub(crate) enum Cover {
 impl Cover {
     pub fn received(image: RgbImage) -> Self {
         Self::Ready {
-            source: imageops::grayscale(&image),
+            source: image,
+            rgb: RgbImage::default(),
             grid: GrayImage::default(),
         }
     }
 
-    pub fn draw(&mut self, f: &mut Frame, area: Rect) {
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, colors: &Colors) {
         if area.is_empty() {
             return;
         }
-        if let Self::Ready { source, grid } = self {
+        if let Self::Ready { source, grid, rgb } = self {
             if grid.dimensions() != (area.width.into(), area.height.into()) {
-                *grid = levels(source, area.width, area.height);
+                *rgb = imageops::resize(
+                    source,
+                    area.width.into(),
+                    area.height.into(),
+                    FilterType::Lanczos3,
+                );
+                *grid = levels(&imageops::grayscale(&*rgb), area.width, area.height);
             }
+            let palette = colors.palette();
             let buf = f.buffer_mut();
             for (x, y, p) in grid.enumerate_pixels() {
-                let (ch, rgb) = RAMP[p[0] as usize];
+                let idx = p[0] as usize;
+                let ch = RAMP[idx].0;
+                let fg = if colors.mode == Mode::Rgb && idx != 0 {
+                    let [r, g, b] = rgb.get_pixel(x, y).0;
+                    Color::Rgb(r, g, b)
+                } else {
+                    palette[idx]
+                };
                 buf[(area.x + x as u16, area.y + y as u16)]
                     .set_char(ch)
-                    .set_fg(Color::from_u32(rgb));
+                    .set_fg(fg);
             }
         } else {
             let text = match self {
@@ -193,6 +303,51 @@ impl Cover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cycling_locks_spaces_and_sleeps_when_inactive_or_static() {
+        let mut colors = Colors::default();
+        let now = Instant::now();
+        let initial = colors.palette();
+        assert!(!colors.tick(true, now));
+        assert!(!colors.tick(true, now + Duration::from_millis(124)));
+        assert!(colors.tick(true, now + Duration::from_millis(125)));
+        assert_eq!(colors.palette()[0], initial[0]);
+        assert_eq!(colors.palette()[1], initial[2]);
+        assert!(!colors.tick(false, now + Duration::from_secs(1)));
+        assert!(colors.deadline().is_none());
+        for _ in 0..2 {
+            colors.change(false);
+            assert!(!colors.tick(true, now));
+            assert!(colors.deadline().is_none());
+        }
+        colors.change(true);
+        let first = colors.palette();
+        colors.change(true);
+        assert_ne!(first, colors.palette());
+    }
+
+    #[test]
+    fn modes_recolor_the_same_glyph_in_the_terminal() {
+        let mut cover = Cover::received(RgbImage::from_pixel(4, 4, image::Rgb([200, 130, 90])));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(2, 1)).unwrap();
+        let mut colors = Colors::default();
+        let mut draw = |colors: &Colors| {
+            terminal
+                .draw(|f| cover.draw(f, Rect::new(0, 0, 2, 1), colors))
+                .unwrap();
+            terminal.backend().buffer()[(0, 0)].clone()
+        };
+        let cycle = draw(&colors);
+        colors.change(false);
+        let mono = draw(&colors);
+        colors.change(false);
+        let rgb = draw(&colors);
+        assert_eq!(cycle.symbol(), mono.symbol());
+        assert_eq!(mono.symbol(), rgb.symbol());
+        assert_ne!(cycle.fg, mono.fg);
+        assert_eq!(rgb.fg, Color::Rgb(200, 130, 90));
+    }
+
     #[test]
     fn gray_steps_match_the_reference_ramp() {
         let source = GrayImage::from_fn(11, 1, |x, _| image::Luma([(x * 255 / 10) as u8]));

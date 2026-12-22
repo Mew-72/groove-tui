@@ -92,6 +92,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.visual && matches!(key.code, KeyCode::Char('c' | 'C')) {
+        let label = app.art_colors.change(key.code == KeyCode::Char('C'));
+        app.set_toast(label, false);
+        return;
+    }
+
     if app.visual && key.code == KeyCode::Char('f') {
         if let Some(track) = app.current_track.clone() {
             app.toggle_like(track);
