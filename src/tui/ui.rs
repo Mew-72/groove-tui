@@ -981,6 +981,10 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let hints: &[(&str, &str)] = match app.tab {
+        _ if app.visual => &[
+            ("v/Esc", "Back"), ("Space", "Play/Pause"), ("</>", "Prev/Next"),
+            (",/.", "Seek"), ("f", "Like"), ("g", "Radio"), ("+/-", "Volume"),
+        ],
         Tab::Home if app.album_view.is_some() => &[
             ("Enter", "Play all from here"),
             ("s", "Save all"),
@@ -1386,7 +1390,7 @@ fn render_level_meter<'a>(level: f32, bars: usize) -> Line<'a> {
     Line::from(Span::styled(out, theme::level_meter(clamped)))
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
