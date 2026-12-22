@@ -1,6 +1,6 @@
 [package]
 name = "groove"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 description = "Groove terminal music player"
 default-run = "groove"
@@ -10,13 +10,17 @@ name = "groove_lib"
 crate-type = ["lib"]
 
 [dependencies]
+tempfile = "3"
+oauth2 = { version = "5", features = ["reqwest-blocking"] }
+webbrowser = { version = "1", features = ["hardened"] }
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rand = "0.9"
 anyhow = "1"
 cpal = "0.15"
 crossterm = "0.28"
 ratatui = "0.29"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
 rustypipe = "0.11.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

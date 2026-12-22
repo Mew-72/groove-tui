@@ -524,6 +524,11 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
+    for collection in &app.google.collections {
+        let name = truncate(&collection.name, (sb_inner.width as usize).saturating_sub(10));
+        sb_items.push(ListItem::new(format!("YT {name} ({})", collection.tracks.len())));
+    }
+
     let mut sb_state = ListState::default();
     let visual_sel = if app.lib_sidebar_selected < 3 {
         app.lib_sidebar_selected
@@ -566,7 +571,13 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
             (title, app.local_tracks.clone(), false)
         }
         i => {
-            if let Some(pl) = app.lib.playlists.get(i - 3) {
+            if let Some(collection) = app.google_selected() {
+                (
+                    format!(" YouTube · {} ({}) ", collection.name, collection.tracks.len()),
+                    collection.tracks.clone(),
+                    false,
+                )
+            } else if let Some(pl) = app.lib.playlists.get(i - 3) {
                 (
                     format!(" {} ({}) ", pl.name, pl.tracks.len()),
                     pl.tracks.clone(),
@@ -602,6 +613,7 @@ fn render_library(f: &mut Frame, app: &App, area: Rect) {
             1 => "Nothing played recently.",
             2 if app.local_scanning => "Scanning local music folders...",
             2 => "No local songs yet. Press F to add a music folder (e.g. C:\\Users\\You\\Music), or u to refresh.",
+            _ if app.google_selected().is_some() => "No available YouTube videos in this list.",
             _ => "Empty playlist — press p on any track to add it.",
         };
         f.render_widget(
@@ -980,6 +992,11 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    if let Some(message) = app.google_busy {
+        f.render_widget(Paragraph::new(message).style(theme::accent()), area);
+        return;
+    }
+
     let hints: &[(&str, &str)] = match app.tab {
         Tab::Home if app.album_view.is_some() => &[
             ("Enter", "Play all from here"),
@@ -1018,7 +1035,17 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
             ("?", "Help"),
             ("q", "Quit"),
         ],
+        Tab::Library if app.google_selected().is_some() => &[
+            ("G", "Google"),
+            ("Enter", "Play/Open"),
+            ("s", "Save copy"),
+            ("F5", "Sync"),
+            ("p", "Playlist"),
+            ("g", "Radio"),
+            ("?", "Help"),
+        ],
         Tab::Library if app.lib_sidebar_selected == 2 => &[
+            ("G", "Google"),
             ("h/l", "Pane"),
             ("Enter", "Play"),
             ("u/F5", "Refresh"),
@@ -1030,6 +1057,7 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
             ("q", "Quit"),
         ],
         Tab::Library => &[
+            ("G", "Google"),
             ("h/l", "Pane"),
             ("Enter", "Play"),
             ("n", "New"),
@@ -1074,8 +1102,39 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
 fn render_modal(f: &mut Frame, app: &App, area: Rect) {
     match &app.modal {
         Modal::None => {}
+        Modal::Google | Modal::ConfirmDisconnect => {
+            let rect = centered_rect(area, 70, 15);
+            f.render_widget(Clear, rect);
+            let block = Block::default().borders(Borders::ALL)
+                .border_style(theme::border_focused()).title(" Google · YouTube ");
+            let mut lines = if matches!(app.modal, Modal::ConfirmDisconnect) {
+                vec![Line::from(" Revoke Google access and remove the imported lists?"),
+                     Line::from(" Local copies, queue and history will remain."),
+                     Line::from(""), Line::styled(" y Disconnect    Esc Cancel", theme::accent())]
+            } else {
+                vec![
+                    Line::styled(if app.google.collections.is_empty() {
+                        " No imported lists".into()
+                    } else { format!(" {}", app.google.summary()) }, theme::title()),
+                    Line::from(" Read-only access. Playlists and likes are cached locally."),
+                    Line::from(""),
+                    Line::styled(" c  Connect with Google", theme::accent()),
+                    Line::from("    Enter a Desktop OAuth JSON file path, then use your browser."),
+                    Line::from(" r  Refresh playlists and likes"),
+                    Line::from(" d  Disconnect and remove cached lists"),
+                    Line::from(" Enter  Browse imports      Esc  Close"),
+                    Line::from(""),
+                ]
+            };
+            if let Some(status) = app.google_busy {
+                lines.push(Line::styled(status, theme::accent()));
+            } else if let Some(err) = &app.google_error {
+                lines.push(Line::styled(err.as_str(), theme::error()));
+            }
+            f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), rect);
+        }
         Modal::Help => {
-            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 29.min(area.height.saturating_sub(2)));
+            let popup = centered_rect(area, 64.min(area.width.saturating_sub(4)), 30.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, popup);
             let block = Block::default()
                 .borders(Borders::ALL)
@@ -1107,6 +1166,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("a / N / S", "Enqueue / play next / shuffle"),
                 help_row("J / K", "Move upcoming track down / up"),
                 help_row("g", "Radio from selected or playing track"),
+                help_row("G in Library", "Google account and YouTube import"),
                 help_row("p", "Add selected track to playlist"),
                 help_row("n / R / d", "New / rename / delete playlist or remove item"),
                 help_row("F / M / u", "Add / manage / refresh local folders (or F5)"),
@@ -1213,6 +1273,16 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
         }
         Modal::Prompt { kind, input } => {
             let (heading, w, hint) = match kind {
+                PromptKind::GoogleClient => (
+                    " Connect Google · Desktop client JSON path ",
+                    72.min(area.width.saturating_sub(4)),
+                    "Enter opens your browser · Esc cancel",
+                ),
+                PromptKind::SaveGoogle => (
+                    " Save a local playlist copy ",
+                    50.min(area.width.saturating_sub(4)),
+                    "Enter confirm · Esc cancel",
+                ),
                 PromptKind::NewPlaylist => (
                     " New Playlist ",
                     50.min(area.width.saturating_sub(4)),
