@@ -143,6 +143,7 @@ pub enum Modal {
 pub enum AppEvent {
     Google(groove_lib::google::Snapshot, Option<String>),
     Art(String, image::RgbImage),
+    ArtUnavailable(String),
     State(PlayerStateEvent),
     Position(PositionEvent),
     Error(PlayerErrorEvent),
@@ -195,7 +196,7 @@ pub struct App {
     pub history: Vec<Track>,
     pub repeat: RepeatMode,
     pub visual: bool,
-    pub art: Option<image::RgbImage>,
+    art: visual::Cover,
     pub fade_ms: u64,
     pub normalize: bool,
     pub shuffle: bool,
@@ -289,7 +290,7 @@ impl App {
             history: snap.history,
             repeat: snap.repeat,
             visual: false,
-            art: None,
+            art: visual::Cover::Empty,
             fade_ms,
             normalize,
             shuffle,
@@ -888,9 +889,15 @@ impl App {
 
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::Art(url, img) => {
-                if self.current_track.as_ref().and_then(|t| t.cover_url.as_ref()) == Some(&url) {
-                    self.art = Some(img);
+            AppEvent::ArtUnavailable(id) => {
+                if self.current_track.as_ref().is_some_and(|t| t.id == id) {
+                    self.art = visual::Cover::Missing;
+                    self.dirty = true;
+                }
+            }
+            AppEvent::Art(id, img) => {
+                if self.current_track.as_ref().is_some_and(|t| t.id == id) {
+                    self.art = visual::Cover::received(img);
                     self.dirty = true;
                 }
             }

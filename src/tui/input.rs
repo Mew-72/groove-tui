@@ -92,7 +92,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    if app.visual && !matches!(key.code, KeyCode::Char('T' | ' ' | '>' | '<' | '-' | '+' | '=' | ',' | '.' | 'q' | '?')) {
+    if app.visual && key.code == KeyCode::Char('f') {
+        if let Some(track) = app.current_track.clone() {
+            app.toggle_like(track);
+        }
+        return;
+    }
+    if app.visual && !matches!(key.code, KeyCode::Char('X' | 'L' | 'r' | 'S' | 'T' | ' ' | '>' | '<' | '-' | '+' | '=' | ',' | '.' | 'q' | '?')) {
         app.visual = false;
         app.dirty = true;
     }
@@ -118,7 +124,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('v') => {
             app.visual = true;
-            app.load_art();
+            if matches!(app.art, super::visual::Cover::Empty | super::visual::Cover::Missing) {
+                app.load_art();
+            }
             app.dirty = true;
             return;
         }

@@ -1,107 +1,235 @@
-use super::{theme, App, AppEvent};
-use ratatui::{prelude::*, widgets::Paragraph};
-use std::{io::Read, time::Duration};
+//! Now playing. The cover is generated once per track and terminal size.
+mod cover;
+pub(super) use cover::Cover;
 
-pub fn fetch(url: &str) -> Option<image::RgbImage> {
-    let url = reqwest::Url::parse(url).ok()?;
-    if url.scheme() != "https"
-        || !url.host_str()?.ends_with(".ytimg.com")
-            && !url.host_str()?.ends_with(".googleusercontent.com")
-            && !url.host_str()?.ends_with(".ggpht.com")
-    {
-        return None;
-    }
-    let mut buf = Vec::new();
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok()?
-        .get(url)
-        .send()
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .take(4_000_000)
-        .read_to_end(&mut buf)
-        .ok()?;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(buf))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    reader.limits(limits);
-    Some(
-        reader
-            .decode()
-            .ok()?
-            .resize_to_fill(40, 40, image::imageops::FilterType::Triangle)
-            .into_rgb8(),
-    )
-}
+use super::{format_time, theme, App, AppEvent};
+use groove_lib::types::{PlayerStatus, RepeatMode, Track};
+use ratatui::{
+    prelude::*,
+    widgets::{Block, Paragraph, Wrap},
+};
+
+const BACKGROUND: Color = Color::from_u32(0x1b2027);
+const LABEL: Color = Color::from_u32(0xffb467);
+const VALUE: Color = Color::from_u32(0xabd6f8);
+const DOT: Color = Color::from_u32(0x68727c);
+
 impl App {
     pub fn load_art(&mut self) {
-        self.art = None;
+        self.art = Cover::Empty;
         if !self.visual {
             return;
         }
-        let Some(url) = self
-            .current_track
-            .as_ref()
-            .and_then(|t| t.cover_url.clone())
-        else {
+        let Some(track) = self.current_track.clone() else {
             return;
         };
+        self.art = Cover::Loading;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            if let Some(img) = fetch(&url) {
-                let _ = tx.send(AppEvent::Art(url, img));
-            }
+            let event = match cover::load(&track) {
+                Some(image) => AppEvent::Art(track.id, image),
+                None => AppEvent::ArtUnavailable(track.id),
+            };
+            let _ = tx.send(event);
         });
     }
 }
-pub fn draw(f: &mut Frame, app: &App, area: Rect) {
-    let size = 40
-        .min(area.width.saturating_sub(2))
-        .min(area.height.saturating_sub(4) * 2)
-        & !1;
-    if size < 4 {
-        return;
-    }
-    let left = area.x + (area.width - size) / 2;
-    let top = area.y + (area.height - size / 2 - 3) / 2;
-    if let Some(img) = &app.art {
-        let color = |x: u16, y: u16| {
-            let [r, g, b] = img
-                .get_pixel(x as u32 * 40 / size as u32, y as u32 * 40 / size as u32)
-                .0;
-            Color::Rgb(r, g, b)
-        };
-        for y in 0..size / 2 {
-            for x in 0..size {
-                f.buffer_mut()[(left + x, top + y)]
-                    .set_symbol("▀")
-                    .set_fg(color(x, 2 * y))
-                    .set_bg(color(x, 2 * y + 1));
-            }
-        }
-    } else {
-        f.render_widget(
-            Paragraph::new("♫ GROOVE").centered().style(theme::brand()),
-            Rect::new(left, top + size / 4, size, 1),
+
+// Terminal cells are roughly twice as tall as they are wide.
+fn panels(area: Rect) -> (Rect, Rect) {
+    let area = area.inner(Margin {
+        horizontal: 2,
+        vertical: u16::from(area.height >= 14),
+    });
+    let (width, height) = (area.width, area.height);
+    if width < 58 {
+        let rows = (width / 2).min(height.saturating_sub(5) * 2 / 3);
+        let split = rows + u16::from(rows > 0);
+        return (
+            Rect::new(area.x + (width - 2 * rows) / 2, area.y, rows * 2, rows),
+            Rect::new(area.x, area.y + split, width, height.saturating_sub(split)),
         );
     }
-    let bands = if app.status == groove_lib::types::PlayerStatus::Playing {
-        app.engine.spectrum()
-    } else {
-        [0.; 12]
-    };
+    let rows = height.min((width - 31) / 2).min(80);
+    let gap = 4;
+    let info = (width - rows * 2 - gap).min(65);
+    let x = area.x + (width - 2 * rows - info - gap) / 2;
+    (
+        Rect::new(x, area.y + (height - rows) / 2, 2 * rows, rows),
+        Rect::new(x + 2 * rows + gap, area.y, info, height),
+    )
+}
+
+fn stat(label: &'static str, value: impl Into<String>, width: u16) -> Line<'static> {
+    let value = Span::styled(value.into(), VALUE);
+    let dots = (width as usize).saturating_sub(label.len() + value.width() + 3);
+    Line::from(vec![
+        Span::styled(format!("{label}: "), LABEL),
+        Span::styled(".".repeat(dots), DOT),
+        Span::raw(" "),
+        value,
+    ])
+}
+
+fn spectrum(bands: [f32; 12]) -> Line<'static> {
     let bars: String = bands
         .iter()
-        .map(|b| [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(b * 8.).round() as usize])
+        .map(|b| {
+            ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(b.clamp(0., 1.) * 8.).round() as usize]
+        })
         .collect();
-    f.render_widget(
-        Paragraph::new(bars).centered().style(theme::accent()),
-        Rect::new(area.x, top + size / 2 + 1, area.width, 1),
-    );
+    Line::styled(bars, theme::accent())
+}
+
+fn details(app: &App, track: &Track, area: Rect) -> Vec<Line<'static>> {
+    // Keep very long titles from displacing all the stats in compact terminals.
+    let limit = if area.height < 19 {
+        area.width as usize
+    } else {
+        2 * area.width as usize
+    };
+    let mut lines = vec![
+        Line::styled(
+            super::ui::truncate(&track.title, limit),
+            Style::default().fg(Color::White).bold(),
+        ),
+        Line::styled(super::ui::truncate(&track.artists, limit), VALUE),
+    ];
+    let (w, h) = (area.width, area.height);
+    let duration = if app.duration_secs > 0. {
+        app.duration_secs
+    } else {
+        track.duration_secs.unwrap_or_default() as f64
+    };
+    let source = if track.is_local() {
+        "Local file"
+    } else if track.from_youtube {
+        "YouTube"
+    } else {
+        "YouTube Music"
+    };
+    let total = if duration > 0. {
+        format_time(duration)
+    } else {
+        "--:--".into()
+    };
+    let elapsed = format!("{} / {total}", format_time(app.position_secs));
+    if h >= 10 {
+        lines.push(Line::raw(""))
+    }
+    lines.push(stat("Source", source, w));
+    lines.push(stat("Time", elapsed, w));
+    if h >= 11 && duration > 0. {
+        lines.push(stat(
+            "Remaining",
+            format_time(duration - app.position_secs),
+            w,
+        ));
+    }
+    if h >= 9 {
+        let plays = app
+            .lib
+            .recent
+            .iter()
+            .find(|e| e.track.id == track.id)
+            .map(|e| e.play_count.to_string())
+            .unwrap_or_else(|| "—".into());
+        lines.push(stat("Recent plays", plays, w));
+        lines.push(stat(
+            "Liked",
+            if app.lib.is_liked(&track.id) {
+                "Yes"
+            } else {
+                "No"
+            },
+            w,
+        ));
+    }
+    if h >= 17 {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("- Playback", theme::accent().bold()));
+        lines.push(stat("Repeat", format!("{:?}", app.repeat), w));
+        lines.push(stat("Shuffle", if app.shuffle { "On" } else { "Off" }, w));
+        if h >= 19 {
+            lines.push(stat(
+                "Transition",
+                if app.fade_ms == 0 {
+                    "Gapless".into()
+                } else {
+                    format!("{} ms fade", app.fade_ms)
+                },
+                w,
+            ));
+        }
+    }
+    if h >= 5 {
+        let bands = if app.status == PlayerStatus::Playing {
+            app.engine.spectrum()
+        } else {
+            [0.; 12]
+        };
+        lines.push(spectrum(bands));
+    }
+    if h >= 13 {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(
+            format!("- Up next · {} queued", app.upcoming.len()),
+            theme::accent().bold(),
+        ));
+        let next = if app.repeat == RepeatMode::One {
+            Some(track)
+        } else {
+            app.upcoming
+                .first()
+                .or_else(|| (app.repeat == RepeatMode::All).then_some(track))
+        };
+        if let Some(next) = next {
+            lines.push(Line::styled(next.title.clone(), Color::White));
+            if h >= 18 {
+                lines.push(Line::styled(next.artists.clone(), VALUE))
+            }
+        }
+    }
+    lines
+}
+
+pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
+    f.render_widget(Block::default().bg(BACKGROUND), area);
+    let (art, info) = panels(area);
+    app.art.draw(f, art);
+    let Some(track) = app.current_track.as_ref() else {
+        f.render_widget(
+            Paragraph::new("Play a song to see its cover and stats.")
+                .style(VALUE)
+                .wrap(Wrap { trim: true }),
+            info,
+        );
+        return;
+    };
+    let lines = details(app, track, info);
+    let padding = info.height.saturating_sub(lines.len() as u16) / 2;
+    let body = Rect::new(info.x, info.y + padding, info.width, info.height - padding);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn art_and_stats_fit_across_terminal_sizes() {
+        for w in [20, 38, 61, 62, 80, 121, 240] {
+            for h in [1, 5, 12, 14, 20, 26, 57, 140] {
+                let rect = Rect::new(0, 2, w, h);
+                let (art, stats) = panels(rect);
+                assert_eq!(art.width, art.height * 2);
+                assert!(art.right() <= rect.right() && stats.right() <= rect.right());
+                assert!(art.bottom() <= rect.bottom() && stats.bottom() <= rect.bottom());
+                if w >= 62 {
+                    assert!(art.right() < stats.left())
+                } else {
+                    assert!(art.bottom() <= stats.top())
+                }
+            }
+        }
+    }
 }
