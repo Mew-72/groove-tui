@@ -8,3 +8,8 @@
 .kiro/
 skills-lock.json
 node_modules/
+
+# Google Desktop OAuth config and local account cache
+client_secret*.json
+google-client*.json
+google-library*.json

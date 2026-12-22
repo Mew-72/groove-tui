@@ -15,6 +15,34 @@ Groove TUI replaces the earlier Tauri / Svelte / WebView2 desktop frontend to dr
 - **Media Keys**: Windows SMTC integration with graceful fallback when unavailable or on non-Windows platforms.
 - **Efficient Rendering**: Dirty-flag redrawing for 0% idle CPU usage.
 
+## Import your Google library
+
+Use **Library → G** to connect a Google account and import your YouTube playlists and liked videos. Groove keeps them in separate, read-only lists marked `YT`. Existing Groove likes, playlists and local files stay intact. This is optional.
+
+### First connection
+
+1. Create or select a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and [enable YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com).
+2. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), configure the app name, contact email and audience. For a personal project choose **External**, leave the app in **Testing**, and add your Google email under **Audience → Test users**. Under **Data Access**, add only `https://www.googleapis.com/auth/youtube.readonly`.
+3. Under [Clients](https://console.cloud.google.com/auth/clients), choose **Create client → Desktop app** and download the JSON file. Keep it private and outside the repository. Use a dedicated client for Groove.
+4. Run Groove on the same computer as your browser. Press `3`, then `G`, then `c`. Enter the path to the downloaded JSON file and press Enter. Choose the account with your YouTube library and approve read-only access within three minutes.
+5. After import, use `3` → `G` → Enter to jump to **YT Liked videos**. Your playlists follow it. Pick a list and press Enter to browse, then Enter on a song to play the collection. Press `s` to make an editable local copy.
+
+You can also run these commands with Groove closed. Only the first command needs the file.
+
+```sh
+groove --google-login "/path/to/desktop-client.json"
+groove --google-sync
+groove --google-logout
+```
+
+### Refresh, privacy and troubleshooting
+
+- **Refresh** with `G` → `r` in Library or `F5` on an imported list. Sync is manual. A complete snapshot replaces the last one, including removals. Network failures leave the previous snapshot intact. If sign-in worked but import failed, retry refresh.
+- **Disconnect** with `G` → `d` → `y`. This removes the local credentials and imported cache and requests revocation from Google. Disconnect before switching accounts. If offline, also [remove access directly at Google](https://myaccount.google.com/connections). Local copies, local likes, listening history and queued tracks remain.
+- **Credentials** use Windows Credential Manager, macOS Keychain or a Linux Secret Service provider such as GNOME Keyring. On Linux, start and unlock a desktop keyring before connecting. Groove keeps the desktop client details and refresh token in that store. Access tokens stay in memory. Google may expire refresh tokens after seven days for external apps in Testing. Reconnect when prompted.
+- **Cached metadata** includes playlist names, IDs, titles, channels and cover URLs in `google-library.json` beside the Groove library. It is readable by your OS account. Groove discards snapshots aged 30 days or more when loading them. Normal playback and local saves can also store track details in the session and local library.
+- **Coverage** follows the [YouTube Data API](https://developers.google.com/youtube/v3/docs). Groove imports [playlists you own](https://developers.google.com/youtube/v3/docs/playlists/list), their [items](https://developers.google.com/youtube/v3/docs/playlistItems/list), and [videos you liked](https://developers.google.com/youtube/v3/docs/videos/list), including non-music videos. Saved third-party playlists, Music-only library items, history and recommendations are outside this import. Private playlists may contain videos that the existing playback engine cannot stream. OAuth credentials are never passed to the playback tools.
+
 ## Prerequisites
 
 - **Rust** (stable toolchain via `rustup`).

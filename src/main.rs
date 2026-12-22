@@ -146,6 +146,13 @@ fn main() {
                 }
                 startup_playlist = Some(url.to_string());
             }
+            "--google-login" | "--google-sync" | "--google-logout" => {
+                if let Err(error) = groove_lib::google::command(&args[1..]) {
+                    eprintln!("Google: {error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             "--update" => {
                 if let Err(err) = groove_lib::updater::run_update() {
                     eprintln!("update failed: {err:#}");
@@ -192,6 +199,9 @@ fn print_usage() {
     println!("Usage:");
     println!("  groove                      Launch the TUI");
     println!("  groove -p <playlist-url>    Load and play a public YouTube / YT Music playlist");
+    println!("  groove --google-login FILE  Connect a Desktop OAuth client and import YouTube likes and playlists");
+    println!("  groove --google-sync        Refresh your read-only YouTube library");
+    println!("  groove --google-logout      Revoke access and clear imported data");
     println!("  groove --update             Update Groove to the latest GitHub Release");
     println!("  groove --version, -V        Print the current version");
     println!("  groove --smoke <query>      Headless search -> URL -> 3s Symphonia decode test");

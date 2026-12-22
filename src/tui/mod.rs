@@ -1,6 +1,7 @@
 //! Core TUI state, event definitions, backend actions, and the dirty-flag event loop.
 
 mod visual;
+mod google;
 pub mod input;
 pub mod text_input;
 pub mod theme;
@@ -118,6 +119,8 @@ pub enum LyricsState {
 
 #[derive(Clone, Debug)]
 pub enum PromptKind {
+    GoogleClient,
+    SaveGoogle,
     NewPlaylist,
     SaveAlbum,
     RenamePlaylist { id: String },
@@ -127,6 +130,8 @@ pub enum PromptKind {
 
 #[derive(Clone, Debug)]
 pub enum Modal {
+    Google,
+    ConfirmDisconnect,
     None,
     Help,
     AddToPlaylist { track: Track, selected: usize },
@@ -136,6 +141,7 @@ pub enum Modal {
 
 /// All events delivered to the UI loop.
 pub enum AppEvent {
+    Google(groove_lib::google::Snapshot, Option<String>),
     Art(String, image::RgbImage),
     State(PlayerStateEvent),
     Position(PositionEvent),
@@ -197,6 +203,9 @@ pub struct App {
     pub level: f32,
 
     // Library mirror
+    pub google: groove_lib::google::Snapshot,
+    pub google_error: Option<String>,
+    pub google_busy: Option<&'static str>,
     pub lib: Library,
     pub local_tracks: Vec<Track>,
     pub local_scanning: bool,
@@ -286,6 +295,9 @@ impl App {
             shuffle,
             volume: default_volume,
             level: 0.0,
+            google: groove_lib::google::load(),
+            google_error: None,
+            google_busy: None,
             lib,
             local_tracks: Vec::new(),
             local_scanning: false,
@@ -358,7 +370,7 @@ impl App {
     }
 
     pub fn sidebar_count(&self) -> usize {
-        3 + self.lib.playlists.len()
+        self.google_start() + self.google.collections.len()
     }
 
     pub fn selected_playlist(&self) -> Option<&Playlist> {
@@ -374,6 +386,8 @@ impl App {
             0 => self.lib.liked.iter().map(|e| e.track.clone()).collect(),
             1 => self.lib.recent.iter().map(|e| e.track.clone()).collect(),
             2 => self.local_tracks.clone(),
+            i if i >= self.google_start() => self.google_selected()
+                .map(|p| p.tracks.clone()).unwrap_or_default(),
             i => self
                 .lib
                 .playlists
@@ -619,7 +633,9 @@ impl App {
             Tab::Home => self.album_view.as_ref()
                 .map(|(_, tracks)| (tracks, self.album_selected)),
             Tab::Library if self.lib_pane == LibraryPane::Tracks => self.selected_playlist()
-                .map(|playlist| (&playlist.tracks, self.lib_track_selected)),
+                .map(|playlist| &playlist.tracks)
+                .or_else(|| self.google_selected().map(|p| &p.tracks))
+                .map(|tracks| (tracks, self.lib_track_selected)),
             _ => None,
         };
         if let Some((tracks, index)) = collection {
@@ -778,8 +794,15 @@ impl App {
         };
         self.modal = Modal::None;
         match kind {
-            PromptKind::NewPlaylist | PromptKind::SaveAlbum => {
-                let tracks = if matches!(kind, PromptKind::SaveAlbum) {
+            PromptKind::GoogleClient => {
+                let path = input.trim().trim_matches('"').trim_matches('\'');
+                self.google_action(google::Action::Connect(path.into()));
+            }
+            PromptKind::NewPlaylist | PromptKind::SaveAlbum | PromptKind::SaveGoogle => {
+                let tracks = if matches!(kind, PromptKind::SaveGoogle) {
+                    let Some(collection) = self.google_selected() else { return };
+                    collection.tracks.clone()
+                } else if matches!(kind, PromptKind::SaveAlbum) {
                     let Some((_, tracks)) = &self.album_view else { return };
                     tracks.clone()
                 } else {
@@ -903,6 +926,7 @@ impl App {
             AppEvent::Error(ev) => {
                 self.set_toast(ev.message, true);
             }
+            AppEvent::Google(data, error) => self.google_done(data, error),
             AppEvent::Status(msg) => {
                 let lower = msg.to_lowercase();
                 let is_error = lower.contains("failed") || lower.contains("could not");

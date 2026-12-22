@@ -254,6 +254,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 
 fn handle_modal_key(app: &mut App, key: KeyEvent) {
     match &mut app.modal {
+        Modal::Google => app.google_key(key.code),
+        Modal::ConfirmDisconnect => match key.code {
+            KeyCode::Char('y') => app.google_action(super::google::Action::Disconnect),
+            KeyCode::Esc | KeyCode::Char('n') => app.modal = Modal::Google,
+            _ => {}
+        },
         Modal::None => {}
         Modal::Help => match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => {
@@ -521,6 +527,21 @@ fn handle_search_nav_key(app: &mut App, key: KeyEvent) {
 
 fn handle_library_key(app: &mut App, key: KeyEvent) {
     match key.code {
+        KeyCode::Char('G') => app.modal = Modal::Google,
+        KeyCode::Char('s') => {
+            if let Some(list) = app.google_selected() {
+                app.modal = Modal::Prompt {
+                    kind: PromptKind::SaveGoogle,
+                    input: TextInput::from_text(list.name.clone()),
+                };
+            }
+        }
+        KeyCode::Char('R' | 'd') | KeyCode::Delete if app.google_selected().is_some() => {
+            app.set_toast("Read-only YouTube list · press s to save a local copy", false);
+        }
+        KeyCode::F(5) if app.google_selected().is_some() => {
+            app.google_action(super::google::Action::Refresh);
+        }
         KeyCode::Char('h') | KeyCode::Left => {
             app.lib_pane = LibraryPane::Sidebar;
         }
