@@ -1,4 +1,4 @@
-//! Convert cover images to the character and gray ramp used in Mew-72/mewfetch.svg.
+//! Render monochrome ASCII covers using only foreground ink.
 use groove_lib::types::Track;
 use image::{
     imageops::{self, FilterType},
@@ -19,20 +19,6 @@ use symphonia::core::{
 };
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const RAMP: &[(char, u32)] = &[
-    (' ', 0x1b2027),
-    ('.', 0x373e47),
-    (':', 0x505962),
-    (';', 0x626b75),
-    ('!', 0x737d87),
-    ('+', 0x85909c),
-    ('i', 0x99a4ae),
-    ('x', 0xafb8c0),
-    ('%', 0xced6dd),
-    ('#', 0xe0e7ed),
-    ('@', 0xffffff),
-];
-
 fn decode(bytes: &[u8]) -> Option<RgbImage> {
     if bytes.len() > MAX_BYTES {
         return None;
@@ -112,8 +98,8 @@ pub(super) fn load(track: &Track) -> Option<RgbImage> {
 }
 
 // Stretch the middle 96% of tones. Limit gain so flat artwork stays flat.
-fn levels(source: &GrayImage, width: u16, height: u16) -> GrayImage {
-    let sampled = imageops::resize(source, width.into(), height.into(), FilterType::Lanczos3);
+fn levels(source: &GrayImage, width: u32, height: u32) -> GrayImage {
+    let sampled = imageops::resize(source, width, height, FilterType::Lanczos3);
     let mut histogram = [0usize; 256];
     for &tone in sampled.as_raw() {
         histogram[tone as usize] += 1;
@@ -141,15 +127,16 @@ fn levels(source: &GrayImage, width: u16, height: u16) -> GrayImage {
     result
 }
 
-fn glyph(tone: u8) -> (char, u32) {
-    RAMP[(tone as usize * (RAMP.len() - 1) + 127) / 255]
+// Choose glyphs by ink coverage. Continuous foreground brightness preserves
+// differences between adjacent tones that share the same character.
+fn glyph(tone: u8) -> char {
+    const RAMP: &[u8] = b" .:;!+ix%#@";
+    RAMP[(usize::from(tone) * (RAMP.len() - 1) + 127) / 255] as char
 }
 
-// Carry the continuous image through the gaps between glyphs. Keep enough
-// contrast for the ASCII strokes to remain visible even in the highlights.
-fn shade(tone: u8) -> Color {
-    let lift = (u16::from(tone) * 155 / 255) as u8;
-    Color::Rgb(27 + lift, 32 + lift, 39 + lift)
+fn ink(tone: u8) -> Color {
+    let value = 48 + (u16::from(tone) * 207 / 255) as u8;
+    Color::Rgb(value, value, value)
 }
 
 #[derive(Default)]
@@ -178,15 +165,13 @@ impl Cover {
         }
         if let Self::Ready { source, grid } = self {
             if grid.dimensions() != (area.width.into(), area.height.into()) {
-                *grid = levels(source, area.width, area.height);
+                *grid = levels(source, area.width.into(), area.height.into());
             }
             let buf = f.buffer_mut();
             for (x, y, p) in grid.enumerate_pixels() {
-                let (ch, rgb) = glyph(p[0]);
                 buf[(area.x + x as u16, area.y + y as u16)]
-                    .set_char(ch)
-                    .set_fg(Color::from_u32(rgb))
-                    .set_bg(shade(p[0]));
+                    .set_char(glyph(p[0]))
+                    .set_fg(ink(p[0]));
             }
         } else {
             let text = match self {
@@ -206,27 +191,42 @@ impl Cover {
 mod tests {
     use super::*;
     #[test]
-    fn gray_steps_match_the_reference_ramp() {
-        let source = GrayImage::from_fn(11, 1, |x, _| image::Luma([(x * 255 / 10) as u8]));
-        let grid = levels(&source, 11, 1);
-        let text: String = grid.as_raw().iter().map(|i| glyph(*i).0).collect();
-        assert_eq!(text, " .:;!+ix%#@");
+    fn all_tones_use_printable_ascii() {
+        for tone in 0..=255 {
+            assert!((' '..='~').contains(&glyph(tone)));
+        }
     }
+
     #[test]
-    fn shading_preserves_detail_between_identical_glyphs() {
+    fn cover_preserves_the_panel_background_at_compact_size() {
         let mut cover = Cover::Ready {
-            source: GrayImage::default(),
-            grid: GrayImage::from_raw(4, 1, vec![0, 120, 135, 255]).unwrap(),
+            source: GrayImage::from_fn(84, 84, |x, _| image::Luma([if x < 42 { 0 } else { 255 }])),
+            grid: GrayImage::default(),
         };
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(4, 1)).unwrap();
-        terminal
-            .draw(|f| cover.draw(f, Rect::new(0, 0, 4, 1)))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        assert_eq!(buf[(0, 0)].bg, super::super::BACKGROUND);
-        assert_eq!(buf[(1, 0)].symbol(), buf[(2, 0)].symbol());
-        assert_ne!(buf[(1, 0)].bg, buf[(2, 0)].bg);
-        assert_ne!(buf[(3, 0)].bg, buf[(3, 0)].fg);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(42, 21)).unwrap();
+        for area in [Rect::new(0, 0, 42, 21), Rect::new(2, 1, 20, 10)] {
+            terminal
+                .draw(|f| {
+                    f.buffer_mut()
+                        .set_style(area, Style::default().bg(super::super::BACKGROUND));
+                    cover.draw(f, area);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(buf[(area.x, area.y)].symbol(), " ");
+            assert_eq!(buf[(area.right() - 1, area.y)].symbol(), "@");
+            assert!(buf
+                .content
+                .iter()
+                .filter(|c| c.symbol() != " ")
+                .all(|c| c.bg == super::super::BACKGROUND));
+        }
+    }
+
+    #[test]
+    fn adjacent_midtones_retain_detail() {
+        assert_eq!(glyph(130), glyph(135));
+        assert_ne!(ink(130), ink(135));
     }
 
     #[test]
