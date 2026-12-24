@@ -652,14 +652,8 @@ impl App {
         match self.status {
             PlayerStatus::Playing => self.engine.pause(),
             PlayerStatus::Paused => self.engine.resume(),
-            PlayerStatus::Idle | PlayerStatus::Error => {
-                if self.selected_track().is_some() {
-                    self.play_selection();
-                } else if let Some(track) = self.current_track.clone() {
-                    self.play_track(track);
-                }
-            }
-            PlayerStatus::Loading => {}
+            // Selection belongs to Enter, even while idle or recovering from an error.
+            PlayerStatus::Idle | PlayerStatus::Error | PlayerStatus::Loading => return,
         }
         self.dirty = true;
     }
