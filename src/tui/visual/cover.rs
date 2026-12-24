@@ -136,9 +136,20 @@ fn levels(source: &GrayImage, width: u16, height: u16) -> GrayImage {
     let mut result = imageops::unsharpen(&sampled, 0.8, 5);
     for v in result.as_mut() {
         let tone = ((*v as f32 - start) / range).clamp(0., 1.);
-        *v = (tone * (RAMP.len() - 1) as f32).round() as u8;
+        *v = (tone * 255.).round() as u8;
     }
     result
+}
+
+fn glyph(tone: u8) -> (char, u32) {
+    RAMP[(tone as usize * (RAMP.len() - 1) + 127) / 255]
+}
+
+// Carry the continuous image through the gaps between glyphs. Keep enough
+// contrast for the ASCII strokes to remain visible even in the highlights.
+fn shade(tone: u8) -> Color {
+    let lift = (u16::from(tone) * 155 / 255) as u8;
+    Color::Rgb(27 + lift, 32 + lift, 39 + lift)
 }
 
 #[derive(Default)]
@@ -171,10 +182,11 @@ impl Cover {
             }
             let buf = f.buffer_mut();
             for (x, y, p) in grid.enumerate_pixels() {
-                let (ch, rgb) = RAMP[p[0] as usize];
+                let (ch, rgb) = glyph(p[0]);
                 buf[(area.x + x as u16, area.y + y as u16)]
                     .set_char(ch)
-                    .set_fg(Color::from_u32(rgb));
+                    .set_fg(Color::from_u32(rgb))
+                    .set_bg(shade(p[0]));
             }
         } else {
             let text = match self {
@@ -197,12 +209,29 @@ mod tests {
     fn gray_steps_match_the_reference_ramp() {
         let source = GrayImage::from_fn(11, 1, |x, _| image::Luma([(x * 255 / 10) as u8]));
         let grid = levels(&source, 11, 1);
-        let text: String = grid.as_raw().iter().map(|i| RAMP[*i as usize].0).collect();
+        let text: String = grid.as_raw().iter().map(|i| glyph(*i).0).collect();
         assert_eq!(text, " .:;!+ix%#@");
     }
     #[test]
+    fn shading_preserves_detail_between_identical_glyphs() {
+        let mut cover = Cover::Ready {
+            source: GrayImage::default(),
+            grid: GrayImage::from_raw(4, 1, vec![0, 120, 135, 255]).unwrap(),
+        };
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(4, 1)).unwrap();
+        terminal
+            .draw(|f| cover.draw(f, Rect::new(0, 0, 4, 1)))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, 0)].bg, super::super::BACKGROUND);
+        assert_eq!(buf[(1, 0)].symbol(), buf[(2, 0)].symbol());
+        assert_ne!(buf[(1, 0)].bg, buf[(2, 0)].bg);
+        assert_ne!(buf[(3, 0)].bg, buf[(3, 0)].fg);
+    }
+
+    #[test]
     fn flat_images_keep_their_tone() {
-        for (color, level) in [(0, 0), (128, 5), (255, 10)] {
+        for (color, level) in [(0, 0), (128, 128), (255, 255)] {
             let source = GrayImage::from_pixel(10, 10, image::Luma([color]));
             assert!(levels(&source, 48, 24).as_raw().iter().all(|v| *v == level));
         }

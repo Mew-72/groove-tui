@@ -224,17 +224,6 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             }
             return;
         }
-        KeyCode::Char('J' | 'K') if app.tab == Tab::Queue && app.queue_pane == QueuePane::Upcoming => {
-            let from = app.upcoming_selected;
-            let to = if key.code == KeyCode::Char('J') { from + 1 } else { from.saturating_sub(1) };
-            app.engine.edit_upcoming(|tracks| {
-                if from < tracks.len() && to < tracks.len() {
-                    tracks.swap(from, to);
-                    app.upcoming_selected = to;
-                }
-            });
-            return;
-        }
         KeyCode::Char('r') => {
             app.cycle_repeat();
             return;
@@ -673,7 +662,33 @@ fn handle_library_key(app: &mut App, key: KeyEvent) {
     }
 }
 
+fn queue_step(key: KeyEvent) -> Option<isize> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('J'), _) | (KeyCode::Down, KeyModifiers::SHIFT) => Some(1),
+        (KeyCode::Char('K'), _) | (KeyCode::Up, KeyModifiers::SHIFT) => Some(-1),
+        _ => None,
+    }
+}
+
+fn move_entry<T>(tracks: &mut [T], from: usize, step: isize) -> usize {
+    let to = from.saturating_add_signed(step);
+    if from >= tracks.len() || to >= tracks.len() {
+        return from;
+    }
+    tracks.swap(from, to);
+    to
+}
+
 fn handle_queue_key(app: &mut App, key: KeyEvent) {
+    if app.queue_pane == QueuePane::Upcoming {
+        if let Some(step) = queue_step(key) {
+            let from = app.upcoming_selected;
+            app.engine.edit_upcoming(|tracks| {
+                app.upcoming_selected = move_entry(tracks, from, step);
+            });
+            return;
+        }
+    }
     match key.code {
         KeyCode::Char('h') | KeyCode::Left => {
             app.queue_pane = QueuePane::Upcoming;
@@ -767,5 +782,28 @@ fn handle_lyrics_key(app: &mut App, key: KeyEvent) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shifted_arrows_move_the_selected_entry_without_wrapping() {
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+        assert_eq!(queue_step(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)), None);
+        assert_eq!(queue_step(up), queue_step(KeyEvent::from(KeyCode::Char('K'))));
+        assert_eq!(queue_step(down), queue_step(KeyEvent::from(KeyCode::Char('J'))));
+        let mut tracks = ['a', 'b', 'c'];
+        let mut selected = 1;
+        for (key, expected) in [(up, 0), (up, 0), (down, 1), (down, 2), (down, 2)] {
+            selected = move_entry(&mut tracks, selected, queue_step(key).unwrap());
+            assert_eq!(selected, expected);
+            assert_eq!(tracks[selected], 'b');
+        }
+        assert_eq!(tracks, ['a', 'c', 'b']);
+        assert_eq!(move_entry::<char>(&mut [], 0, 1), 0);
     }
 }

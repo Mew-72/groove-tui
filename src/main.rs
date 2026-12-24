@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use groove_lib::library::LibraryStore;
 use groove_lib::lyrics;
 use groove_lib::paths;
@@ -252,7 +252,10 @@ fn run_tui(startup_playlist: Option<String>) -> anyhow::Result<()> {
         while !input_stop.load(Ordering::Acquire) {
             match event::poll(Duration::from_millis(150)) {
                 Ok(true) => match event::read() {
-                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press
+                        || (key.kind == KeyEventKind::Repeat
+                            && key.modifiers == KeyModifiers::SHIFT
+                            && matches!(key.code, KeyCode::Up | KeyCode::Down)) => {
                         if input_tx.send(AppEvent::Key(key)).is_err() {
                             break;
                         }

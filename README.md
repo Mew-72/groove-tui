@@ -67,7 +67,7 @@ cargo run --release
 | --- | --- |
 | `1`–`5` | Switch tabs (Home, Search, Library, Queue, Lyrics) |
 | `Tab` / `Shift+Tab` | Cycle tabs |
-| `Space` | Play / Pause |
+| `Space` | Pause or resume the current track only. Use Enter to play a selection. |
 | `<` / `>` | Previous / Next track |
 | `,` / `.` | Seek -5s / +5s |
 | `-` / `+` (or `=`) | Volume -5% / +5% |
@@ -146,7 +146,7 @@ Existing libraries created by the Tauri version load automatically without migra
 
 ### Queue and session controls (0.1.4)
 
-Press `N` to play a selection next, or `J` / `K` to move an Upcoming entry down / up.
+Press `N` to play a selection next, or `Shift+↑` / `Shift+↓` (also `K` / `J`) to move an Upcoming entry up / down.
 `S` shuffles Upcoming and enables shuffle for newly started collections. Turning it off
 keeps the present order. A normal exit saves the current track, position, queue, history,
 volume, shuffle and repeat in session.json beside the library. Press Space to resume.
@@ -163,7 +163,7 @@ Use Esc to return to results, or s in a collection to save it.
 Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
 Press `v` for ASCII cover art and live track stats. Press `v` or Esc to return.
 The cover uses the [mewfetch](https://github.com/Mew-72/Mew-72/blob/main/mewfetch.svg)
-character palette and adapts to your terminal. Groove loads online artwork or
+character ramp with grayscale shading behind each character and adapts to your terminal. Groove loads online artwork or
 embedded local covers on demand. Narrow windows stack the panels vertically.
 
 The details pane shows timing, source, recent play count, local likes, playback

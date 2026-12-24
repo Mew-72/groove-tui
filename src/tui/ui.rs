@@ -1076,6 +1076,7 @@ fn render_bottom_bar(f: &mut Frame, app: &App, area: Rect) {
         Tab::Queue => &[
             ("h/l", "Pane"),
             ("Enter", "Play"),
+            ("Shift+↑/↓", "Move"),
             ("d", "Remove"),
             ("c", "Clear"),
             ("s", "Save PL"),
@@ -1168,7 +1169,7 @@ fn render_modal(f: &mut Frame, app: &App, area: Rect) {
                 help_row("Esc", "Back / unfocus search / close modal"),
                 help_row("Enter", "Play track / open album / confirm"),
                 help_row("a / N / S", "Enqueue / play next / shuffle"),
-                help_row("J / K", "Move upcoming track down / up"),
+                help_row("Shift+↑/↓ or K/J", "Move upcoming track up / down"),
                 help_row("g", "Radio from selected or playing track"),
                 help_row("G in Library", "Google account and YouTube import"),
                 help_row("p", "Add selected track to playlist"),
