@@ -1,4 +1,4 @@
-//! Render monochrome cover art with eight independently sampled dots per cell.
+//! Render monochrome ASCII covers using only foreground ink.
 use groove_lib::types::Track;
 use image::{
     imageops::{self, FilterType},
@@ -127,42 +127,16 @@ fn levels(source: &GrayImage, width: u32, height: u32) -> GrayImage {
     result
 }
 
-// Each cached byte is a Unicode Braille dot mask. Dither across the entire
-// image so quantization error can cross terminal cell boundaries.
-fn braille(source: &GrayImage, width: u16, height: u16) -> GrayImage {
-    let (w, h) = (u32::from(width), u32::from(height));
-    let mut dots = levels(source, w * 2, h * 4);
-    imageops::dither(&mut dots, &imageops::BiLevel);
-    GrayImage::from_fn(w, h, |x, y| {
-        // Unicode numbers the bottom two dots after both three-dot columns.
-        let mut mask = 0;
-        for (bit, (dx, dy)) in [
-            (0, 0),
-            (0, 1),
-            (0, 2),
-            (1, 0),
-            (1, 1),
-            (1, 2),
-            (0, 3),
-            (1, 3),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if dots.get_pixel(x * 2 + dx, y * 4 + dy)[0] != 0 {
-                mask |= 1 << bit;
-            }
-        }
-        image::Luma([mask])
-    })
+// Choose glyphs by ink coverage. Continuous foreground brightness preserves
+// differences between adjacent tones that share the same character.
+fn glyph(tone: u8) -> char {
+    const RAMP: &[u8] = b" .:;!+ix%#@";
+    RAMP[(usize::from(tone) * (RAMP.len() - 1) + 127) / 255] as char
 }
 
-fn glyph(mask: u8) -> char {
-    if mask == 0 {
-        ' '
-    } else {
-        char::from_u32(0x2800 + u32::from(mask)).unwrap()
-    }
+fn ink(tone: u8) -> Color {
+    let value = 48 + (u16::from(tone) * 207 / 255) as u8;
+    Color::Rgb(value, value, value)
 }
 
 #[derive(Default)]
@@ -191,13 +165,13 @@ impl Cover {
         }
         if let Self::Ready { source, grid } = self {
             if grid.dimensions() != (area.width.into(), area.height.into()) {
-                *grid = braille(source, area.width, area.height);
+                *grid = levels(source, area.width.into(), area.height.into());
             }
             let buf = f.buffer_mut();
             for (x, y, p) in grid.enumerate_pixels() {
                 buf[(area.x + x as u16, area.y + y as u16)]
                     .set_char(glyph(p[0]))
-                    .set_fg(Color::from_u32(0xe0e7ed));
+                    .set_fg(ink(p[0]));
             }
         } else {
             let text = match self {
@@ -217,11 +191,9 @@ impl Cover {
 mod tests {
     use super::*;
     #[test]
-    fn dot_positions_match_unicode() {
-        for (i, expected) in "⠁⠈⠂⠐⠄⠠⡀⢀".chars().enumerate() {
-            let mut src = GrayImage::new(2, 4);
-            src.as_mut()[i] = 255;
-            assert_eq!(glyph(braille(&src, 1, 1)[(0, 0)][0]), expected);
+    fn all_tones_use_printable_ascii() {
+        for tone in 0..=255 {
+            assert!((' '..='~').contains(&glyph(tone)));
         }
     }
 
@@ -242,7 +214,7 @@ mod tests {
                 .unwrap();
             let buf = terminal.backend().buffer();
             assert_eq!(buf[(area.x, area.y)].symbol(), " ");
-            assert_eq!(buf[(area.right() - 1, area.y)].symbol(), "⣿");
+            assert_eq!(buf[(area.right() - 1, area.y)].symbol(), "@");
             assert!(buf
                 .content
                 .iter()
@@ -252,11 +224,9 @@ mod tests {
     }
 
     #[test]
-    fn midtones_use_half_the_dots() {
-        let src = GrayImage::from_pixel(84, 84, image::Luma([128]));
-        let grid = braille(&src, 42, 21);
-        let count: u32 = grid.as_raw().iter().map(|b| b.count_ones()).sum();
-        assert!((3400..3650).contains(&count));
+    fn adjacent_midtones_retain_detail() {
+        assert_eq!(glyph(130), glyph(135));
+        assert_ne!(ink(130), ink(135));
     }
 
     #[test]

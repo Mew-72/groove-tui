@@ -161,9 +161,9 @@ Use Esc to return to results, or s in a collection to save it.
 ### Visuals (0.1.6)
 
 Press `T` to cycle Groove, Catppuccin, Dracula, Nord and Gruvbox.
-Press `v` for monochrome Braille cover art and live track stats. Press `v` or Esc to return.
-Each character holds a 2×4 dot pattern. For best results, use a terminal font
-with Unicode Braille support. Groove loads online artwork or
+Press `v` for monochrome ASCII cover art and live track stats. Press `v` or Esc to return.
+The cover uses printable ASCII with grayscale text on a uniform background.
+Groove loads online artwork or
 embedded local covers on demand. Narrow windows stack the panels vertically.
 
 The details pane shows timing, source, recent play count, local likes, playback
